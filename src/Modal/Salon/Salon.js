@@ -20,10 +20,106 @@ const salonSchema = new mongoose.Schema({
   claimed_at: {
     type: Date,
   },
+  // Ownership is explicit. `user_id` is kept for backward compatibility with
+  // older code paths, but `owner_id` is the authoritative owner pointer.
+  owner_id: {
+    type: mongoose.Schema.Types.ObjectId,
+    ref: 'User',
+    index: true,
+  },
+  claim_status: {
+    type: String,
+    enum: ['UNCLAIMED', 'PENDING', 'VERIFIED', 'DISPUTED', 'SUSPENDED'],
+    default: 'UNCLAIMED',
+    index: true,
+  },
+  claim_locked_until: {
+    type: Date,
+  },
+  phone_source: {
+    type: String,
+    enum: ['OWNER', 'FIELD_AGENT', 'CUSTOMER', 'IMPORT'],
+    default: 'OWNER',
+  },
+  phone_updated_at: {
+    type: Date,
+  },
+  // Sensitive fields (name/address/phone) stay frozen after a claim or
+  // ownership change for a short cooling period.
+  sensitive_frozen_until: {
+    type: Date,
+  },
+  dispute_frozen: {
+    type: Boolean,
+    default: false,
+  },
+  is_high_value: {
+    type: Boolean,
+    default: false,
+    index: true,
+  },
+  phone_verified_at: {
+    type: Date,
+  },
+  merged_into: {
+    type: mongoose.Schema.Types.ObjectId,
+    ref: 'Salon',
+    default: null,
+  },
+  is_deleted: {
+    type: Boolean,
+    default: false,
+    index: true,
+  },
   source: {
     type: String,
     enum: ['app', 'csv'],
     default: 'app',
+  },
+  // Phase 5: Unclaimed listing creation fields
+  listing_status: {
+    type: String,
+    enum: ['DRAFT', 'PUBLISHED', 'HIDDEN', 'CLOSED'],
+    default: 'DRAFT',
+  },
+  // Soft-delete audit for admin-managed listings
+  deleted_at: {
+    type: Date,
+  },
+  deleted_by: {
+    type: mongoose.Schema.Types.ObjectId,
+    ref: 'User',
+  },
+  delete_reason: String,
+  source_type: {
+    type: String,
+    enum: ['ADMIN_ENTERED', 'IMPORTED_DIRECTORY', 'PARTNER_FEED', 'FIELD_AGENT', 'CUSTOMER_SUBMITTED', 'OWNER_PROVIDED'],
+    default: 'ADMIN_ENTERED',
+  },
+  source_note: String,
+  import_batch_id: {
+    type: mongoose.Schema.Types.ObjectId,
+    ref: 'ImportBatch',
+  },
+  external_ref: String, // For idempotent re-imports
+  alt_phone: String,
+  data_quality_score: {
+    type: Number,
+    default: 0, // 0-100 completeness score
+  },
+  geocode_status: {
+    type: String,
+    enum: ['PENDING', 'SUCCESS', 'FAILED'],
+    default: 'PENDING',
+  },
+  is_suppressed: {
+    type: Boolean,
+    default: false,
+  },
+  slug: {
+    type: String,
+    unique: true,
+    sparse: true,
   },
   unique_name: {
     type: String,
@@ -49,6 +145,18 @@ const salonSchema = new mongoose.Schema({
       trim: true,
     },
     pincode: {
+      type: String,
+      trim: true,
+    },
+    address_line: {
+      type: String,
+      trim: true,
+    },
+    landmark: {
+      type: String,
+      trim: true,
+    },
+    formatted_address: {
       type: String,
       trim: true,
     },
@@ -111,6 +219,11 @@ const salonSchema = new mongoose.Schema({
   image_path: {
     type: String,
   },
+  // Additional gallery images uploaded by an admin
+  images: {
+    type: [String],
+    default: [],
+  },
   location: {
     type: String,
   },
@@ -141,9 +254,12 @@ salonSchema.virtual('total_employees_count').get(function () {
 });
 
 // Indexes for better query performance
+// Indexes for better query performance
 salonSchema.index({ salon_name: 1 });
 salonSchema.index({ brand_name: 1 });
 salonSchema.index({ user_id: 1 });
+salonSchema.index({ listing_status: 1, claim_status: 1 });
+salonSchema.index({ source_type: 1, external_ref: 1 });
 
 const Salon = mongoose.model('Salon', salonSchema);
 

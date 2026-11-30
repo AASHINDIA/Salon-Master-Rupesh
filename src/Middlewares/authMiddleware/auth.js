@@ -168,3 +168,35 @@ export const authMiddleware1 = async (req, res, next) => {
         return res.status(500).json({ message: 'Authentication error' });
     }
 };
+
+/**
+ * Optional authentication for public endpoints that behave differently when a
+ * user is logged in (for example, binding a claim to the claimant account).
+ * Never rejects: an invalid or missing token simply leaves req.user = null.
+ */
+export const optionalAuth = async (req, res, next) => {
+    try {
+        let token;
+        if (req.headers.authorization && req.headers.authorization.startsWith('Bearer ')) {
+            token = req.headers.authorization.split(' ')[1];
+        }
+
+        if (!token) {
+            req.user = null;
+            return next();
+        }
+
+        const decoded = jwt.verify(token, process.env.JWT_SECRET);
+        if (!decoded?.id) {
+            req.user = null;
+            return next();
+        }
+
+        const user = await User.findById(decoded.id).select('-password');
+        req.user = user && !user.isSuspended ? user : null;
+        return next();
+    } catch (error) {
+        req.user = null;
+        return next();
+    }
+};

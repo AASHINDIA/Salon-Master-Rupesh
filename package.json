@@ -9,6 +9,8 @@
     "seed:listing-plans": "node src/seeders/seedListingPlans.js",
     "seed:permissions": "node src/seeders/seedPermissions.js",
     "migrate:dummy-jobs": "node scripts/migrateDummyJobPostings.js",
+    "migrate:claims": "node scripts/migrateClaimV2.js",
+    "verify:listing": "node scripts/verifyListingHelpers.js",
     "test": "echo \"No tests yet\" && exit 0"
   },
   "author": "",

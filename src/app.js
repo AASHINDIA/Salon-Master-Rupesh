@@ -21,6 +21,7 @@ import ProductRuoute from './Route/Compony/ProductRoute.js'
 import TraningVideos from './Route/SuperAdmin/TraningVideosRoute/TraningVideosRoute.js'
 import candidate from './Route/Worker/candidateRoutes.js'
 import salon from './Route/Salon/salonRoutes.js'
+import claimReview from './Route/Salon/claimReviewRoutes.js'
 import compnay from './Route/Compony/companyRoutes.js'
 import JobPost from './Route/JOB/jobPostingRoutes.js'
 import JobApp from './Route/JOB/jobApplicationRoutes.js'
@@ -32,6 +33,8 @@ import SkillRoute from './Route/SkillRoute/SkillRoute.js'
 // import RouteData from './Route/State/State.js';
 import ItemsRoute from './Route/storeRoute/storeRoute.js'
 import PremissionRoute from './Route/authRoute/permissionRoutes.js'
+import listingCreate from './Route/Admin/listingCreateRoutes.js'
+import bulkImport from './Route/Admin/bulkImportRoutes.js'
 import cartRoute from './Route/Cart/CartRoute.js'
 import ShowDataRoute from './Route/ShowData/ShowDataRoute.js'
 import salseFigureRoute from './Route/SalseFigure/SalseFigure.js';
@@ -135,6 +138,7 @@ app.use('/api/v1/product', ProductRuoute)
 app.use('/api/v1/TraningVideos', TraningVideos)
 app.use('/api/v1/candidate', candidate)
 app.use('/api/v1/salon', salon)
+app.use('/api/v1/admin', claimReview)
 app.use('/api/v1/compnay', compnay)
 
 app.use('/api/v1/trakingroute', trakingroute)
@@ -170,6 +174,9 @@ app.use('/api/v1/DashboardApi', DashboardApi)
 // ---------------------------
 // Store Management Routes
 app.use('/api/v1/itemsroute', ItemsRoute)
+
+app.use('/api/v1/admin', listingCreate)
+app.use('/api/v1/admin', bulkImport)
 
 app.use('/api/v1/show', ShowDataRoute)
 

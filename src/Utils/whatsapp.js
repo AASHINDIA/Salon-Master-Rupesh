@@ -9,9 +9,6 @@ const WHATSAPP_SEND = process.env.WHATSAPP_SEND_OTP_URL;
 const WHATSAPP_TEMPLATE_NAME = process.env.WHATSAPP_TEMPLATE_NAME || "otp";
 
 const WHATSAPP_VERIFY = process.env.WHATSAPP_VERIFY_OTP_URL;
-const generateRandomOtp = () => {
-    return Math.floor(100000 + Math.random() * 900000).toString(); // Generates a 6-digit OTP
-};
 
 // Extract the UID from the provider send-OTP response
 export function extractUid(responseData) {
@@ -31,8 +28,9 @@ export function extractUid(responseData) {
 export async function sendWhatsAppOtp(mobile, otp) {
     const number = mobile;
     try {
-        console.log("Sending OTP to:", number);
-        console.log("Sending OTP to:", otp);
+        // Never log the OTP or the full phone number: logs are widely readable
+        // and an OTP in a log file is a ready-made account takeover.
+        console.log("Sending OTP via WhatsApp");
 
         const body = {
             sessionId: process.env.WHATSAPP_SESSION_ID,
@@ -81,7 +79,7 @@ export async function sendWhatsAppOtp(mobile, otp) {
 // Verify OTP
 export async function verifyWhatsAppOtp(uid, otp) {
     try {
-        console.log("Verifying OTP - UID:", uid, "OTP:", otp);
+        console.log("Verifying OTP via WhatsApp");
 
         const url = `${WHATSAPP_VERIFY}?apikey=${WHATSAPP_API_KEY}&uid=${uid}&otp=${otp}`;
 

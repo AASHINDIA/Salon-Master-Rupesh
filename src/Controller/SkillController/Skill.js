@@ -54,7 +54,17 @@ export const addSkill = async (req, res) => {
 export const updateSkill = async (req, res) => {
     try {
         const { id } = req.params;
+        const { skill_name } = req.body;
 
+        // Validate input
+        if (!skill_name || typeof skill_name !== 'string' || !skill_name.trim()) {
+            return res.status(400).json({
+                success: false,
+                message: 'Skill name is required and must be a valid string.'
+            });
+        }
+
+        // Check if skill exists
         const existingSkill = await Skill.findById(id);
         if (!existingSkill) {
             return res.status(404).json({
@@ -63,7 +73,25 @@ export const updateSkill = async (req, res) => {
             });
         }
 
-        const updatedSkill = await Skill.findByIdAndUpdate(id, req.body, { new: true });
+        // Check if another skill with the same name already exists (case-insensitive)
+        const duplicateSkill = await Skill.findOne({
+            skill_name: { $regex: `^${skill_name}$`, $options: 'i' },
+            _id: { $ne: id }
+        });
+
+        if (duplicateSkill) {
+            return res.status(409).json({
+                success: false,
+                message: 'A skill with this name already exists.'
+            });
+        }
+
+        // Update skill
+        const updatedSkill = await Skill.findByIdAndUpdate(
+            id,
+            { skill_name: skill_name.trim() },
+            { new: true, runValidators: true }
+        );
 
         res.status(200).json({
             success: true,
@@ -83,7 +111,7 @@ export const updateSkill = async (req, res) => {
 // Delete Skill
 export const deleteSkill = async (req, res) => {
     try {
-        const { id } = req.query;
+        const { id } = req.params;
 
         const existingSkill = await Skill.findById(id);
         if (!existingSkill) {

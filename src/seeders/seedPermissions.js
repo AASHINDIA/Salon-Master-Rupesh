@@ -8,6 +8,9 @@ const defaultPermissions = [
     // Dashboard
     { name: 'view_dashboard', description: 'View dashboard statistics and overview', category: 'Dashboard' },
 
+    // Claims & Verification
+    { name: 'manage_claims', description: 'Manage salon claims, disputes, and verifications', category: 'Claims' },
+
     // Products
     { name: 'view_products', description: 'View product listings', category: 'Products' },
     { name: 'add_products', description: 'Create new products', category: 'Products' },

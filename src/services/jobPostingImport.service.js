@@ -377,6 +377,7 @@ const createSalonProfile = async (row, phone, warnings) => {
 
     const salon = await Salon.create({
         user_id: user._id,
+        owner_id: null,
         salon_name: salonName,
         brand_name: toStr(row.brand_name) || undefined,
         contact_number: phone.normalized || undefined,
@@ -385,6 +386,9 @@ const createSalonProfile = async (row, phone, warnings) => {
         location,
         source: 'csv',
         is_claimed: false,
+        claim_status: 'UNCLAIMED',
+        phone_source: 'IMPORT',
+        phone_updated_at: phone.normalized ? new Date() : undefined,
         isProfileCompleted: false,
         unique_name: generateUniqueName(),
     });

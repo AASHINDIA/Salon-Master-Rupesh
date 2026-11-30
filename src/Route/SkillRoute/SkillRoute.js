@@ -1,16 +1,23 @@
 import { addSkill, getAllSkills, updateSkill, deleteSkill } from "../../Controller/SkillController/Skill.js";
+import { validateCreateSkill, validateUpdateSkill, validateSkillId } from '../../validator/skill.validator.js';
 
 import express from "express";
 import { protect } from '../../Middlewares/authMiddleware/auth.js';
 const router = express.Router();
-// Protect all routes with auth middleware
-// Get all skills
+
+// Get all skills (public)
 router.get('/', getAllSkills);
 
-// Add a new skill  
-router.post('/addSkill', protect, addSkill);
+// Protected routes (require authentication)
+router.use(protect);
+
+// Add a new skill
+router.post('/addSkill', validateCreateSkill, addSkill);
+
 // Update an existing skill
-router.put('/:id', protect, updateSkill);
+router.put('/:id', validateUpdateSkill, updateSkill);
+
 // Delete a skill
-router.delete('/:id', protect, deleteSkill);
-export default router;  
+router.delete('/:id', validateSkillId, deleteSkill);
+
+export default router;

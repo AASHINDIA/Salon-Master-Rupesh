@@ -1,5 +1,6 @@
 import Salon from '../../Modal/Salon/Salon.js';
 import { uploadToCloudinary } from '../../Utils/imageUpload.js';
+import { ensureOwnerMember } from '../../services/ownershipService.js';
 import mongoose from 'mongoose';
 
 // Generate unique name for salon (e.g., "sl123")
@@ -81,13 +82,26 @@ export const saveSalonProfile = async (req, res) => {
             requires_product_order
         } = req.body;
 
-        let salon = await Salon.findOne({ user_id: userId }).session(session);
+        let salon = await Salon.findOne({ owner_id: userId }).session(session);
+        if (!salon) {
+            salon = await Salon.findOne({ user_id: userId }).session(session);
+        }
 
         if (!salon) {
+            const uniqueName = generateUniqueSalonName();
             salon = new Salon({
                 user_id: userId,
+                owner_id: userId,
                 salon_name: salon_name || 'My Salon',
-                unique_name: generateUniqueSalonName()
+                unique_name: uniqueName,
+                slug: uniqueName,
+                is_claimed: true,
+                claimed_at: new Date(),
+                claim_status: 'VERIFIED',
+                // Owner-created profiles are live by default.
+                listing_status: 'PUBLISHED',
+                source_type: 'OWNER_PROVIDED',
+                phone_source: 'OWNER',
             });
         }
 
@@ -156,6 +170,8 @@ export const saveSalonProfile = async (req, res) => {
         await session.commitTransaction();
         session.endSession();
 
+        await ensureOwnerMember(salon);
+
         res.status(200).json({
             success: true,
             message: 'Salon profile saved successfully',
@@ -211,8 +227,10 @@ export const getAllSalon = async (req, res) => {
         limit = parseInt(limit);
 
         // Build query object
-         let query = {
-            // isProfileCompleted: true // Example filter to get only completed profiles
+        let query = {
+            is_deleted: { $ne: true },
+            // Drafts, hidden and closed listings must not appear publicly.
+            listing_status: { $nin: ['DRAFT', 'HIDDEN', 'CLOSED'] },
         };
 
         // Search by salon_name or brand_name (case-insensitive)

@@ -1,5 +1,11 @@
+import crypto from 'crypto';
+
 /**
- * Generate a scalable OTP
+ * Generate a cryptographically secure OTP.
+ *
+ * Never use Math.random() for one-time codes: it is predictable and can be
+ * brute-forced from a few observed values.
+ *
  * @param {number} length - Length of OTP (default: 6)
  * @param {'numeric' | 'alphanumeric' | 'alphabetic'} type - Type of OTP (default: 'numeric')
  * @returns {string} - Generated OTP
@@ -22,8 +28,7 @@ export const generateOTP = (length = 6, type = 'numeric') => {
 
     let otp = '';
     for (let i = 0; i < length; i++) {
-        const randomIndex = Math.floor(Math.random() * characters.length);
-        otp += characters[randomIndex];
+        otp += characters[crypto.randomInt(0, characters.length)];
     }
 
     return otp;

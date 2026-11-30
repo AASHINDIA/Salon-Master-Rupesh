@@ -11,6 +11,7 @@ import axios from 'axios';
 import Company from '../../Modal/Compony/ComponyModal.js';
 import Salon from '../../Modal/Salon/Salon.js';
 import Candidate from '../../Modal/Candidate/Candidate.js';
+import { ensureOwnerMember } from '../../services/ownershipService.js';
 import { verifyGoogleOwnership, verifyGoogleWebOwnership } from '../../Config/OAuth.js';
 import { sendWhatsAppOtp, verifyWhatsAppOtp } from '../../Utils/whatsapp.js';
 import { getPremiumStatus } from '../../Utils/premium.js';
@@ -128,13 +129,19 @@ export const googleAuth = async (req, res) => {
             if (domain_type === 'company') {
                 await new Company({ user_id: user._id, whatsapp_number: user.whatsapp_number }).save();
             } else if (domain_type === 'salon') {
-                await new Salon({
+                const salon = await new Salon({
                     user_id: user._id,
+                    owner_id: user._id,
                     whatsapp_number: user.whatsapp_number,
                     is_claimed: true,
                     claimed_at: new Date(),
+                    claim_status: 'VERIFIED',
+                    listing_status: 'PUBLISHED',
+                    source_type: 'OWNER_PROVIDED',
+                    phone_source: 'OWNER',
                     source: 'app',
                 }).save();
+                await ensureOwnerMember(salon);
             } else if (domain_type === 'worker') {
                 await new Candidate({ user_id: user._id, contact_no: user.whatsapp_number }).save();
             }
@@ -264,13 +271,19 @@ export const register = async (req, res) => {
                     whatsapp_number: user.whatsapp_number,
                 }).save();
             } else if (domain_type === 'salon') {
-                await new Salon({
+                const salon = await new Salon({
                     user_id: user._id,
+                    owner_id: user._id,
                     whatsapp_number: user.whatsapp_number,
                     is_claimed: true,
                     claimed_at: new Date(),
+                    claim_status: 'VERIFIED',
+                    listing_status: 'PUBLISHED',
+                    source_type: 'OWNER_PROVIDED',
+                    phone_source: 'OWNER',
                     source: 'app',
                 }).save();
+                await ensureOwnerMember(salon);
             } else if (domain_type === 'worker') {
                 await new Candidate({
                     user_id: user._id,
@@ -366,6 +379,8 @@ export const verifyOtp = async (req, res) => {
             if (salon && !salon.is_claimed) {
                 salon.is_claimed = true;
                 salon.claimed_at = new Date();
+                salon.owner_id = user._id;
+                salon.claim_status = 'VERIFIED';
                 salon.source = salon.source || 'app';
                 await salon.save();
             }

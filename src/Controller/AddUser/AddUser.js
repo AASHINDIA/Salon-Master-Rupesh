@@ -3,6 +3,7 @@ import Company from "../../Modal/Compony/ComponyModal.js";
 import Salon from "../../Modal/Salon/Salon.js";
 import mongoose from "mongoose";
 import Candidate from "../../Modal/Candidate/Candidate.js";
+import { ensureOwnerMember } from "../../services/ownershipService.js";
 export const addUser = async (req, res) => {
     try {
         const { name, email, password, whatsapp_number, domain_type } = req.body;
@@ -38,10 +39,17 @@ export const addUser = async (req, res) => {
         } else if (domain_type === 'salon') {
             const newSalon = new Salon({
                 user_id: newUser._id,
-                whatsapp_number:newUser.whatsapp_number,
-                
+                owner_id: newUser._id,
+                whatsapp_number: newUser.whatsapp_number,
+                is_claimed: true,
+                claimed_at: new Date(),
+                claim_status: 'VERIFIED',
+                listing_status: 'PUBLISHED',
+                source_type: 'OWNER_PROVIDED',
+                phone_source: 'OWNER',
             });
             await newSalon.save();
+            await ensureOwnerMember(newSalon);
         } else if (domain_type === 'worker') {
             const newCandidate = new Candidate({
                 user_id: newUser._id,
