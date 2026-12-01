@@ -18,6 +18,7 @@ const transferSchema = amountSchema.keys({
 
 const holdReleaseSchema = Joi.object({
   holdTxnId: Joi.string().required(),
+  amount: Joi.number().integer().positive().required(),
   idempotencyKey: Joi.string().required(),
 });
 

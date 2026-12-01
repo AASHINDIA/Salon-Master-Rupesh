@@ -1,4 +1,5 @@
 import express from 'express';
+import mongoose from 'mongoose';
 import { metricsEndpoint } from './metrics.js';
 
 const router = express.Router();
@@ -19,8 +20,6 @@ router.get('/health', (req, res) => {
 
 // Readiness check
 router.get('/ready', (req, res) => {
-  // Check database connection
-  const mongoose = require('mongoose');
   if (mongoose.connection.readyState === 1) {
     res.json({ success: true, status: 'ready' });
   } else {

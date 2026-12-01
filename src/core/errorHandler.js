@@ -13,7 +13,11 @@ export class AppError extends Error {
 const isHttpStatus = (code) => Number.isInteger(code) && code >= 400 && code <= 599;
 
 export const errorHandler = (err, req, res, next) => {
-  const status = err instanceof AppError && isHttpStatus(err.code) ? err.code : 500;
+  // Honour explicit HTTP codes set by validation (err.code = 400) and by
+  // body-parser errors (err.status = 400); everything else is a server error.
+  const status = isHttpStatus(err?.code)
+    ? err.code
+    : (isHttpStatus(err?.status) ? err.status : 500);
   const isServerError = status >= 500;
 
   if (isServerError) {
