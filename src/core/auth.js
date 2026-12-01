@@ -1,6 +1,7 @@
 import jwt from 'jsonwebtoken';
 import { config } from '../Config/index.js';
 import { logger } from './logger.js';
+import { AppError } from './errorHandler.js';
 
 // Paths that don't require authentication
 const PUBLIC_PATHS = [
@@ -10,23 +11,23 @@ const PUBLIC_PATHS = [
 
 export const authenticate = (req, res, next) => {
   // Skip authentication for public paths
-  if (PUBLIC_PATHS.some(path => req.path.startsWith(path))) {
+  if (PUBLIC_PATHS.some((path) => req.path.startsWith(path))) {
     return next();
   }
-  
-  try {
-    const authHeader = req.headers.authorization;
-    if (!authHeader) {
-      throw new Error('No authentication token');
-    }
 
-    const token = authHeader.split(' ')[1];
-    const payload = jwt.verify(token, config.jwt.secret);
-    req.user = payload;
-    next();
+  const authHeader = req.headers.authorization;
+  if (!authHeader || !authHeader.startsWith('Bearer ')) {
+    logger.warn({ requestId: req.id }, 'Authentication failed: missing bearer token');
+    return next(new AppError(401, 'Unauthorized'));
+  }
+
+  try {
+    const token = authHeader.slice('Bearer '.length).trim();
+    req.user = jwt.verify(token, config.jwt.secret);
+    return next();
   } catch (error) {
-    logger.error({ error, requestId: req.id }, 'Authentication failed');
-    next(new Error('Unauthorized'));
+    logger.warn({ err: error, requestId: req.id }, 'Authentication failed: invalid or expired token');
+    return next(new AppError(401, 'Unauthorized'));
   }
 };
 
