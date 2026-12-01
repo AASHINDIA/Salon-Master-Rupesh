@@ -255,11 +255,11 @@ salonSchema.virtual('total_employees_count').get(function () {
 
 // Indexes for better query performance
 // Indexes for better query performance
-salonSchema.index({ salon_name: 1 });
+
 salonSchema.index({ brand_name: 1 });
 salonSchema.index({ user_id: 1 });
-salonSchema.index({ listing_status: 1, claim_status: 1 });
-salonSchema.index({ source_type: 1, external_ref: 1 });
+
+
 
 const Salon = mongoose.model('Salon', salonSchema);
 
