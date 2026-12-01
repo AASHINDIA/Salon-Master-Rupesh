@@ -2,7 +2,7 @@ import express from 'express';
 import rateLimit, { ipKeyGenerator } from 'express-rate-limit';
 import multer from 'multer';
 
-import { getSalonProfile, saveSalonProfile, getAllSalon } from '../../Controller/Salon/salonController.js';
+import { getSalonProfile, saveSalonProfile, getAllSalon, getSalonById } from '../../Controller/Salon/salonController.js';
 import {
     sendClaimOtp,
     resendClaimOtp,
@@ -36,19 +36,17 @@ import { protect, optionalAuth } from '../../Middlewares/authMiddleware/auth.js'
 
 const router = express.Router();
 
-const storage = multer.memoryStorage(); // ✅ stores buffer in memory
+const storage = multer.memoryStorage();
 const upload = multer({
     storage,
     limits: {
-        fileSize: 5 * 1024 * 1024 // 5MB limit
+        fileSize: 5 * 1024 * 1024
     }
 });
 
-// Public claim endpoints - Optimized for public access
-// The service also enforces per-phone limits and OTP attempt/resend caps.
 const claimSendLimiter = rateLimit({
     windowMs: 15 * 60 * 1000,
-    max: 30,  // Increased from 10 to allow more public claims
+    max: 30,
     standardHeaders: true,
     legacyHeaders: false,
     keyGenerator: (req) => ipKeyGenerator(req),
@@ -57,14 +55,13 @@ const claimSendLimiter = rateLimit({
 
 const claimVerifyLimiter = rateLimit({
     windowMs: 15 * 60 * 1000,
-    max: 100, // Increased from 30 for more verification attempts
+    max: 100,
     standardHeaders: true,
     legacyHeaders: false,
     keyGenerator: (req) => ipKeyGenerator(req),
     message: { success: false, message: 'Too many attempts. Please try again later.' },
 });
 
-// More lenient limiter for checking status (read-only)
 const claimStatusLimiter = rateLimit({
     windowMs: 1 * 60 * 1000,
     max: 60,
@@ -75,7 +72,6 @@ const claimStatusLimiter = rateLimit({
 
 router.get('/getallsalon', getAllSalon);
 
-// Public business-claim routes (OTP verified via WhatsApp)
 router.post('/claim/send-otp', claimSendLimiter, optionalAuth, sendClaimOtp);
 router.post('/claim/resend-otp', claimSendLimiter, optionalAuth, resendClaimOtp);
 router.post('/claim/verify-otp', claimVerifyLimiter, optionalAuth, verifyClaimOtp);
@@ -89,12 +85,10 @@ router.post(
 router.post('/claim/cancel', claimVerifyLimiter, optionalAuth, cancelClaimRequest);
 router.get('/claim/status', claimStatusLimiter, optionalAuth, getClaimStatus);
 
-// Express claim - simplified endpoint that just needs salon ID or phone
-// Returns claim status and starts claim if available
 router.post('/claim/express', claimSendLimiter, optionalAuth, async (req, res) => {
     try {
         const { salonId, contactNo } = req.body;
-        
+
         if (!salonId && !contactNo) {
             return res.status(400).json({
                 success: false,
@@ -102,7 +96,7 @@ router.post('/claim/express', claimSendLimiter, optionalAuth, async (req, res) =
                 message: 'Provide either salonId or contactNo to start a claim'
             });
         }
-        
+
         const result = await startClaim({
             salonId,
             contactNo,
@@ -110,7 +104,7 @@ router.post('/claim/express', claimSendLimiter, optionalAuth, async (req, res) =
             deviceId: req.body.deviceId,
             req,
         });
-        
+
         return res.status(200).json({
             success: true,
             message: 'Claim started. OTP sent via WhatsApp.',
@@ -126,7 +120,6 @@ router.post('/claim/express', claimSendLimiter, optionalAuth, async (req, res) =
         });
     } catch (error) {
         if (error instanceof ClaimError) {
-            // For "already claimed" we return info instead of error
             if (error.code === 'ALREADY_CLAIMED') {
                 return res.status(200).json({
                     success: false,
@@ -150,34 +143,51 @@ router.post('/claim/express', claimSendLimiter, optionalAuth, async (req, res) =
     }
 });
 
+// Get salon details by ID
+router.get('/:salonId', async (req, res) => {
+    try {
+        const salonId = req.params.salonId;
+        const salon = await getSalonById(salonId);
+        if (!salon) {
+            return res.status(404).json({
+                success: false,
+                message: 'Salon not found'
+            });
+        }
+        res.status(200).json({
+            success: true,
+            data: salon
+        });
+    } catch (error) {
+        res.status(500).json({
+            success: false,
+            message: 'Server error',
+            error: error.message
+        });
+    }
+});
+
 router.use(protect);
-// router.use(roleCheck('salon'));
 
 router.get('/claim/my', getMyClaims);
 
-// Team management (owner / manager)
 router.get('/team', listTeam);
 router.post('/team', addTeamMember);
 router.patch('/team/:userId', updateTeamMemberRole);
 router.delete('/team/:userId', removeTeamMember);
 
-// Voluntary ownership transfer
 router.post('/transfer', initiateTransfer);
 router.post('/transfer/resend', resendTransferOtp);
 router.post('/transfer/cancel', cancelOwnershipTransfer);
 router.get('/transfer', getTransfers);
 
-// Ownership disputes
 router.post('/disputes', createDispute);
 router.get('/disputes', listSalonDisputes);
 router.get('/disputes/:disputeId', getDispute);
 router.post('/disputes/:disputeId/respond', respondToOwnershipDispute);
 router.post('/disputes/:disputeId/withdraw', withdrawOwnershipDispute);
 
-// Get salon profile
 router.get('/', getSalonProfile);
-
-// Create or update salon profile
 router.post('/', upload.single('profile'), saveSalonProfile);
 
 export default router;

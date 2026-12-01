@@ -7,9 +7,8 @@ import mongoose from 'mongoose';
 const generateUniqueSalonName = () => {
     const letters = 'abcdefghijklmnopqrstuvwxyz';
     const numbers = '0123456789';
-    let result = 'sl'; // Prefix for salon
+    let result = 'sl';
 
-    // Add 3 random numbers
     for (let i = 0; i < 3; i++) {
         result += numbers.charAt(Math.floor(Math.random() * numbers.length));
     }
@@ -32,7 +31,6 @@ export const getSalonProfile = async (req, res) => {
             });
         }
 
-        // Include virtual field in response
         const salonData = salon.toObject();
         salonData.total_employees_count = salon.total_employees_count;
 
@@ -61,7 +59,7 @@ export const saveSalonProfile = async (req, res) => {
             brand_name,
             salon_name,
             year_of_start,
-            address, // { country, state, city, pincode, countryIsoCode, stateIsoCode }
+            address,
             contact_number,
             whatsapp_number,
             company_name,
@@ -98,30 +96,25 @@ export const saveSalonProfile = async (req, res) => {
                 is_claimed: true,
                 claimed_at: new Date(),
                 claim_status: 'VERIFIED',
-                // Owner-created profiles are live by default.
                 listing_status: 'PUBLISHED',
                 source_type: 'OWNER_PROVIDED',
                 phone_source: 'OWNER',
             });
         }
 
-        // Profile image
         if (req.file?.buffer) {
             const result = await uploadToCloudinary(req.file.buffer, 'salon-profile');
             salon.image_path = result.secure_url;
         }
 
-        // Basic details
         if (identification_number !== undefined) salon.identification_number = identification_number;
         if (brand_name !== undefined) salon.brand_name = brand_name;
         if (salon_name !== undefined) salon.salon_name = salon_name;
         if (year_of_start !== undefined) salon.year_of_start = year_of_start;
 
-        // Address
         if (address !== undefined) {
             let addressObj = typeof address === 'string' ? JSON.parse(address) : address;
 
-            // Validate required fields
             const requiredFields = ['country', 'state', 'city', 'pincode'];
             for (const field of requiredFields) {
                 if (!addressObj[field]) {
@@ -139,7 +132,6 @@ export const saveSalonProfile = async (req, res) => {
             };
         }
 
-        // Other details
         if (contact_number !== undefined) salon.contact_number = contact_number;
         if (whatsapp_number !== undefined) salon.whatsapp_number = whatsapp_number;
         if (company_name !== undefined) salon.company_name = company_name;
@@ -188,7 +180,6 @@ export const saveSalonProfile = async (req, res) => {
     }
 };
 
-
 // getAllSalon.js
 // Reuse masking helpers
 const maskNumber = (number) => {
@@ -201,7 +192,7 @@ const maskNumber = (number) => {
 
 const maskName = (name) => {
     if (!name) return "";
-    if (name.length <= 2) return name[0] + "*"; // short names
+    if (name.length <= 2) return name[0] + "*";
     const firstLetter = name[0];
     const lastLetter = name.length > 2 ? name[name.length - 1] : "";
     const middleMask = "*".repeat(name.length - 2);
@@ -226,14 +217,11 @@ export const getAllSalon = async (req, res) => {
         page = parseInt(page);
         limit = parseInt(limit);
 
-        // Build query object
         let query = {
             is_deleted: { $ne: true },
-            // Drafts, hidden and closed listings must not appear publicly.
             listing_status: { $nin: ['DRAFT', 'HIDDEN', 'CLOSED'] },
         };
 
-        // Search by salon_name or brand_name (case-insensitive)
         if (search) {
             query.$or = [
                 { salon_name: { $regex: search, $options: "i" } },
@@ -241,33 +229,27 @@ export const getAllSalon = async (req, res) => {
             ];
         }
 
-    
-        // Filters
         if (country) query["address.country"] = country;
         if (state) query["address.state"] = state;
         if (city) query["address.city"] = city;
         if (year_of_start) query.year_of_start = parseInt(year_of_start);
         if (is_claimed !== undefined) query.is_claimed = is_claimed === 'true';
 
-        // Sort options
         let sortOptions = {};
         sortOptions[sortBy] = sortOrder === "asc" ? 1 : -1;
 
-        // Fetch paginated salons
         let salons = await Salon.find(query)
             .select("salon_name brand_name year_of_start address whatsapp_number contact_number female_employees_count male_employees_count managers_count instagram_link facebook_link youtube_link is_claimed claimed_at source createdAt")
             .sort(sortOptions)
             .skip((page - 1) * limit)
             .limit(limit);
 
-        // Apply masking
         salons = salons.map(salon => ({
             ...salon._doc,
             salon_name: salon.salon_name || 'No Name',
             whatsapp_number: salon.whatsapp_number
         }));
 
-        // Total count for pagination
         const totalSalons = await Salon.countDocuments(query);
 
         res.status(200).json({
@@ -285,4 +267,13 @@ export const getAllSalon = async (req, res) => {
             error: error.message
         });
     }
+};
+
+// Get salon details by ID
+export const getSalonById = async (salonId) => {
+    const salon = await Salon.findById(salonId);
+    if (!salon) {
+        return null;
+    }
+    return salon;
 };

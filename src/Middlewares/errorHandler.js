@@ -1,42 +1,18 @@
-import multer from 'multer';
-import { validationResult } from 'express-validator';
+import { AppError } from '../core/errorHandler.js';
+import { logger } from '../core/logger.js';
 
 export const errorHandler = (err, req, res, next) => {
-  // Handle multer errors
-  if (err instanceof multer.MulterError) {
-    return res.status(400).json({
-      error: {
-        message: err.message,
-        code: err.code
-      }
-    });
-  }
-  
-  // Rejected by a multer fileFilter (custom Error, not a MulterError)
-  if (err && /Only .* files are allowed/i.test(err.message || '')) {
-    return res.status(400).json({
+  if (err instanceof AppError) {
+    return res.status(err.code === 400 ? 400 : 500).json({
       success: false,
-      code: 'INVALID_FILE_TYPE',
-      message: err.message,
+      data: err.data,
+      error: { code: err.code, message: err.message },
     });
   }
 
-  // Handle express-validator errors
-  if (err && err.array) {
-    const errors = err.array();
-    return res.status(400).json({
-      errors: errors.map(e => ({
-        field: e.param,
-        message: e.msg
-      }))
-    });
-  } else if (err) {
-    return res.status(500).json({
-      error: {
-        message: err.message
-      }
-    });
-  }
-  
-  next();
+  logger.error({ err, requestId: req.id }, 'Unhandled error');
+  res.status(500).json({
+    success: false,
+    error: { code: 500, message: 'Internal Server Error' },
+  });
 };
