@@ -8,4 +8,6 @@ const UserSchema = new Schema({
   status: { type: String, enum: ['ACTIVE', 'SUSPENDED', 'CLOSED'], default: 'ACTIVE' },
 }, { timestamps: true });
 
-export const User = model('User', UserSchema);
+// Namespaced to avoid clashing with the application's `User` model
+// (src/Modal/Users/User.js). The JS export stays `User` for callers.
+export const User = model('WalletUser', UserSchema, 'wallet_users');

@@ -1,58 +1,236 @@
+// ---------------------------
+// Core Framework & Middleware Imports
+// ---------------------------
 import express from 'express';
-import helmet from 'helmet';
 import cors from 'cors';
-import { errorHandler } from './Middlewares/errorHandler.js';
-import { authenticate } from './core/auth.js';
-import { rateLimiter } from './Middlewares/rateLimit.js';
-import { walletRateLimiter } from './Middlewares/rateLimit.js';
-import { rawBody } from './Middlewares/rawBody.js';
-import { logger } from './core/logger.js';
-import { metricsMiddleware } from './monitoring/metrics.js';
+import helmet from 'helmet';
+import morgan from 'morgan';
+import hpp from 'hpp';
+import cookieParser from 'cookie-parser';
+import compression from 'compression';
+import rateLimit from 'express-rate-limit';
+import { xss } from 'express-xss-sanitizer';
 
-// Import routes
+// Scheduled jobs (skipped in tests to avoid keeping the process alive)
+if (process.env.NODE_ENV !== 'test') {
+  await import('./Controller/Cronjob/cronJobs.js');
+}
+
+// Shared middleware
+import notFound from './Middlewares/notFound.js';
+import { errorHandler } from './Middlewares/errorHandler.js';
+import { walletRateLimiter } from './Middlewares/rateLimit.js';
+import { metricsMiddleware } from './monitoring/metrics.js';
+import { clientIpKey } from './Utils/clientIp.js';
+
+// Wallet / payments module (existing)
 import walletRoutes from './modules/wallet/routes.js';
 import paymentRoutes from './modules/payment/routes.js';
 import transactionRoutes from './modules/transaction/routes.js';
 import notificationRoutes from './modules/notification/routes.js';
-import adminRoutes from './modules/admin/routes.js';
+import walletAdminRoutes from './modules/admin/routes.js';
 import docsRoutes from './docs/routes.js';
 import monitoringRoutes from './monitoring/routes.js';
 
+// ---------------------------
+// Route definitions
+// ---------------------------
+import TraningV from './Route/Trangin/Trangin.js';
+import authRout from './Route/authRoute/authRoute.js';
+import CategoryRuoute from './Route/Compony/Category.js';
+import ProductRuoute from './Route/Compony/ProductRoute.js';
+
+import TraningVideos from './Route/SuperAdmin/TraningVideosRoute/TraningVideosRoute.js';
+import candidate from './Route/Worker/candidateRoutes.js';
+import salon from './Route/Salon/salonRoutes.js';
+import claimReview from './Route/Salon/claimReviewRoutes.js';
+import compnay from './Route/Compony/companyRoutes.js';
+import JobPost from './Route/JOB/jobPostingRoutes.js';
+import JobApp from './Route/JOB/jobApplicationRoutes.js';
+import OrderRecived from './Route/OrderRecived/OrderRecived.js';
+import addSalary from './Route/SalaryManagement/Salarymangement.js';
+import UserManagement from './Route/UserManagement/UserMangement.js';
+import DashboardApi from './Route/DashboardApi/DashboardApi.js';
+import SkillRoute from './Route/SkillRoute/SkillRoute.js';
+// import RouteData from './Route/State/State.js';
+import ItemsRoute from './Route/storeRoute/storeRoute.js';
+import PremissionRoute from './Route/authRoute/permissionRoutes.js';
+import listingCreate from './Route/Admin/listingCreateRoutes.js';
+import bulkImport from './Route/Admin/bulkImportRoutes.js';
+import cartRoute from './Route/Cart/CartRoute.js';
+import ShowDataRoute from './Route/ShowData/ShowDataRoute.js';
+import salseFigureRoute from './Route/SalseFigure/SalseFigure.js';
+import importuserfromexcle from './Route/ImportdataRoute/ImportData.js';
+import sopproduct from './Route/sopandProduct/sopandProduct.js';
+import jobandworker from './Route/FindJobandWorker/FindJobWorker.js';
+import updateApplicationStatus from './Route/ApplicationStausUpdate/ApplicationStausUpdate.js';
+import Franchisee from './Route/FTM/Franchisee.js';
+import dummaydata from './Route/dummayData/dummaydataRoute.js';
+import UploadFile from './Route/FTM/UploadFile/UploadFile.js';
+import trakingroute from './Route/UserTraking/UserTrakingRoute.js';
+import locationdata from './Route/State_county_city/location.js';
+import SallerRoute from './Route/SaleRoute/commonsaller.js';
+import { razorpayWebhook } from './Controller/saleandbuysalon/listingPayment.js';
+import listing from './Route/ListingRoute/ListingRoute.js';
+import ListingManage from './Route/ListingRoute/ListingManagement.js';
+import Planroute from './Route/Trangin/plan.js';
+import listingPlanRoute from './Route/Trangin/listingPlan.js';
+import paymentroute from './Route/Trangin/Payment.js';
+import interested from './Route/InterestedRoute/InterestedRoute.js';
+import premiumRoutes from './Route/Premium/premiumRoute.js';
+import { premiumWebhook } from './Controller/Premium/premiumPayment.js';
+import leadsdatasalonemp from './Route/salon_leads/leads.routes.js';
+
 const app = express();
 
-app.use(helmet());
-app.use(cors());
-app.use(express.json());
-app.use(express.urlencoded({ extended: true }));
+// Trust the first proxy (nginx / PM2) so req.ip and secure cookies work
+app.set('trust proxy', 1);
 
-// Metrics middleware (before auth to capture all requests)
+// ---------------------------
+// 🛡️ Security Middlewares
+// ---------------------------
+app.use(helmet()); // Security headers first
+app.use(compression()); // Compress responses early
+app.use(xss()); // XSS protection
+
+app.use(cors({
+  origin: true,
+  credentials: true,
+  methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+}));
+
+// ⚠️ Webhooks must receive the RAW body for signature verification,
+// so they are registered BEFORE express.json() / express.urlencoded().
+app.post('/api/v1/premium/webhook', express.raw({ type: 'application/json' }), premiumWebhook);
+app.post('/api/v1/sallerroute/listing/payment/webhook', express.raw({ type: 'application/json' }), razorpayWebhook);
+
+// Body parsers (after webhooks)
+app.use(express.json({ limit: '10mb' }));
+app.use(express.urlencoded({ extended: true, limit: '10mb' }));
+
+app.use(cookieParser()); // Parse cookies
+app.use(hpp()); // HTTP Parameter Pollution protection
+
+// Request logging
+if (process.env.NODE_ENV !== 'test') {
+  app.use(morgan(process.env.NODE_ENV === 'production' ? 'combined' : 'dev'));
+}
 app.use(metricsMiddleware);
 
-// Middleware
-app.use(authenticate);
-app.use(rateLimiter());
-app.use(walletRateLimiter);
-app.use(rawBody);
+// ---------------------------
+// 🚫 Rate Limiting
+// ---------------------------
+// `clientIpKey` normalizes IPv6 addresses to their /64 subnet so a single
+// IPv6 client cannot bypass limits by rotating addresses.
+const limiter = rateLimit({
+  windowMs: 15 * 60 * 1000, // 15 minutes
+  max: 1000, // limit each IP to 1000 requests per window
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: clientIpKey,
+  message: {
+    success: false,
+    error: { code: 429, message: 'Too many requests from this IP, please try again later' },
+  },
+});
+app.use('/api', limiter);
 
-// Health check
+// ---------------------------
+// 🏠 Base & Health
+// ---------------------------
+app.get('/', (req, res) => {
+  res.send('Salon Master is Running Smoothly!');
+});
+
 app.get('/healthz', (req, res) => {
   res.json({ success: true, status: 'ok' });
 });
 
-// Monitoring endpoints (public - no auth required for Prometheus)
+// Monitoring (public for Prometheus scraping)
 app.use('/api/monitoring', monitoringRoutes);
 
-// API Documentation (public - no auth required)
+// API Documentation (public)
 app.use('/api/docs', docsRoutes);
 
-// API routes
-app.use('/api/v1/wallet', walletRoutes);
+// ---------------------------
+// 💼 Wallet / Payments module (existing)
+// ---------------------------
+app.use('/api/v1/wallet', walletRateLimiter, walletRoutes);
 app.use('/api/v1/payment', paymentRoutes);
 app.use('/api/v1/transactions', transactionRoutes);
 app.use('/api/v1/notifications', notificationRoutes);
-app.use('/api/v1/admin', adminRoutes);
+app.use('/api/v1/admin', walletAdminRoutes);
 
-// Error handling
+// ---------------------------
+// 🏠 Application Routes
+// ---------------------------
+app.use('/api/v1/auth', authRout);
+app.use('/api/v1/tranging', TraningV);
+app.use('/api/v1/paymentroute', paymentroute);
+app.use('/api/v1/leadsdata', leadsdatasalonemp);
+app.use('/api/v1/permission', PremissionRoute);
+app.use('/api/v1/plan', Planroute);
+app.use('/api/v1/listing-plan', listingPlanRoute);
+
+// Product routes
+app.use('/api/v1/category', CategoryRuoute);
+app.use('/api/v1/product', ProductRuoute);
+
+app.use('/api/v1/TraningVideos', TraningVideos);
+app.use('/api/v1/candidate', candidate);
+app.use('/api/v1/salon', salon);
+app.use('/api/v1/admin', claimReview);
+app.use('/api/v1/compnay', compnay);
+
+app.use('/api/v1/trakingroute', trakingroute);
+app.use('/api/v1/locationdata', locationdata);
+
+// Jobs
+app.use('/api/v1/jobpost', JobPost);
+app.use('/api/v1/jobapp', JobApp);
+app.use('/api/v1/addSalary', addSalary);
+app.use('/api/v1/skill', SkillRoute);
+
+// Orders & cart
+app.use('/api/v1/OrderRecived', OrderRecived);
+app.use('/api/v1/cart', cartRoute);
+
+// Users & dashboard
+app.use('/api/v1/userManagement', UserManagement);
+app.use('/api/v1/DashboardApi', DashboardApi);
+// app.use('/api/v1/dataget', RouteData);
+
+// Store
+app.use('/api/v1/itemsroute', ItemsRoute);
+app.use('/api/v1/admin', listingCreate);
+app.use('/api/v1/admin', bulkImport);
+app.use('/api/v1/show', ShowDataRoute);
+app.use('/api/v1/salefigure', salseFigureRoute);
+app.use('/api/v1/importuserfromexcle', importuserfromexcle);
+app.use('/api/v1/sopproduct', sopproduct);
+
+// Jobs & workers
+app.use('/api/v1/jobandworker', jobandworker);
+app.use('/api/v1/update', updateApplicationStatus);
+app.use('/api/v1', Franchisee);
+app.use('/api/v1', UploadFile);
+app.use('/api/v1', dummaydata);
+
+// Listings / sales
+app.use('/api/v1/sallerroute', SallerRoute);
+app.use('/api/v1/listing', listing);
+app.use('/api/v1/listing_managment', ListingManage);
+
+// Premium subscriptions
+app.use('/api/v1/premium', premiumRoutes);
+
+// Interested
+app.use('/api/v1/interested', interested);
+
+// ---------------------------
+// 🧱 Error Handlers
+// ---------------------------
+app.use(notFound);
 app.use(errorHandler);
 
 export default app;

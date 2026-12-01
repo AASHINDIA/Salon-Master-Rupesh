@@ -2,7 +2,7 @@ import mongoose, { Schema, model } from 'mongoose';
 
 const TransactionSchema = new Schema({
   txnId: { type: String, required: true, unique: true },
-  walletId: { type: Schema.Types.ObjectId, ref: 'Wallet', required: true },
+  walletId: { type: Schema.Types.ObjectId, ref: 'WalletAccount', required: true },
   type: { type: String, enum: ['TOPUP', 'DEBIT', 'CREDIT', 'TRANSFER', 'REFUND', 'REVERSAL', 'HOLD', 'RELEASE', 'CAPTURE'], required: true },
   amount: { type: Number, required: true },
   status: { type: String, enum: ['INITIATED', 'PENDING', 'SUCCESS', 'FAILED', 'REVERSED', 'PARTIALLY_REFUNDED', 'REFUNDED'], required: true, default: 'INITIATED' },

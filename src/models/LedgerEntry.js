@@ -2,7 +2,7 @@ import mongoose, { Schema, model } from 'mongoose';
 
 const LedgerEntrySchema = new Schema({
   txnId: { type: String, required: true },
-  walletId: { type: Schema.Types.ObjectId, ref: 'Wallet', required: true },
+  walletId: { type: Schema.Types.ObjectId, ref: 'WalletAccount', required: true },
   direction: { type: String, enum: ['DEBIT', 'CREDIT'], required: true },
   amount: { type: Number, required: true },
   balanceAfter: { type: Number, required: true },

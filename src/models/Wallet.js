@@ -1,7 +1,7 @@
 import mongoose, { Schema, model } from 'mongoose';
 
 const WalletSchema = new Schema({
-  userId: { type: Schema.Types.ObjectId, ref: 'User', required: true, unique: true },
+  userId: { type: Schema.Types.ObjectId, ref: 'WalletUser', required: true, unique: true },
   balance: { type: Number, required: true, default: 0 },
   heldBalance: { type: Number, required: true, default: 0 },
   currency: { type: String, required: true, default: 'INR' },
@@ -14,4 +14,6 @@ const WalletSchema = new Schema({
   },
 }, { timestamps: true });
 
-export const Wallet = model('Wallet', WalletSchema);
+// Namespaced to avoid clashing with the application's `Wallet` model
+// (src/Modal/Wallet/Wallet.js). The JS export stays `Wallet` for callers.
+export const Wallet = model('WalletAccount', WalletSchema, 'wallet_accounts');

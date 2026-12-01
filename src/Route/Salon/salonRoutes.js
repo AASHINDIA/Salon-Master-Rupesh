@@ -1,6 +1,7 @@
 import express from 'express';
-import rateLimit, { ipKeyGenerator } from 'express-rate-limit';
+import rateLimit from 'express-rate-limit';
 import multer from 'multer';
+import { clientIpKey } from '../../Utils/clientIp.js';
 
 import { getSalonProfile, saveSalonProfile, getAllSalon, getSalonById } from '../../Controller/Salon/salonController.js';
 import {
@@ -49,7 +50,7 @@ const claimSendLimiter = rateLimit({
     max: 30,
     standardHeaders: true,
     legacyHeaders: false,
-    keyGenerator: (req) => ipKeyGenerator(req),
+    keyGenerator: clientIpKey,
     message: { success: false, message: 'Too many OTP requests. Please try again later.' },
 });
 
@@ -58,7 +59,7 @@ const claimVerifyLimiter = rateLimit({
     max: 100,
     standardHeaders: true,
     legacyHeaders: false,
-    keyGenerator: (req) => ipKeyGenerator(req),
+    keyGenerator: clientIpKey,
     message: { success: false, message: 'Too many attempts. Please try again later.' },
 });
 
@@ -67,7 +68,7 @@ const claimStatusLimiter = rateLimit({
     max: 60,
     standardHeaders: true,
     legacyHeaders: false,
-    keyGenerator: (req) => ipKeyGenerator(req),
+    keyGenerator: clientIpKey,
 });
 
 router.get('/getallsalon', getAllSalon);

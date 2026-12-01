@@ -1,8 +1,8 @@
 import mongoose, { Schema, model } from 'mongoose';
 
 const PaymentOrderSchema = new Schema({
-  userId: { type: Schema.Types.ObjectId, ref: 'User', required: true },
-  walletId: { type: Schema.Types.ObjectId, ref: 'Wallet', required: true },
+  userId: { type: Schema.Types.ObjectId, ref: 'WalletUser', required: true },
+  walletId: { type: Schema.Types.ObjectId, ref: 'WalletAccount', required: true },
   razorpayOrderId: { type: String, required: true, unique: true },
   razorpayPaymentId: { type: String, required: true, unique: true },
   amount: { type: Number, required: true },
