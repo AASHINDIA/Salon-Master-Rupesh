@@ -1,5 +1,5 @@
 import Razorpay from 'razorpay';
-import { config } from '../config/index.js';
+import { config } from './index.js';
 
 let razorpayInstance = null;
 

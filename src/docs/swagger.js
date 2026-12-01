@@ -1,5 +1,5 @@
 import swaggerJSDoc from 'swagger-jsdoc';
-import { config } from '../config/index.js';
+import { config } from '../Config/index.js';
 
 const swaggerDefinition = {
   openapi: '3.0.0',
