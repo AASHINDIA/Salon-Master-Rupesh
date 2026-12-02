@@ -460,11 +460,31 @@ export const verifyClaim = async ({
 
     if (!user) {
         const phone = normalizePhone(updated.whatsapp_number);
-        const placeholder = salon.user_id ? await User.findById(salon.user_id) : null;
+        const placeholder = salon.user_id
+            ? await User.findById(salon.user_id).select(
+                'whatsapp_number imported otp_verified'
+            )
+            : null;
+
+        // `salon.user_id` is a required placeholder on admin-created and
+        // imported listings, so it may point at the admin who created the
+        // listing rather than the business owner. It only counts as an
+        // existing owner account when it is the authoritative owner pointer or
+        // its phone matches the phone being claimed. Without this guard a
+        // verified admin account blocks every claim on admin-created listings.
+        const placeholderPhone = placeholder
+            ? normalizePhone(placeholder.whatsapp_number)
+            : { variants: [] };
+        const placeholderIsRealOwner =
+            Boolean(placeholder) &&
+            (String(salon.owner_id || '') === String(placeholder._id) ||
+                placeholderPhone.variants.some((variant) =>
+                    phone.variants.includes(variant)
+                ));
 
         if (
             updated.claim_type !== 'TRANSFER' &&
-            placeholder &&
+            placeholderIsRealOwner &&
             !placeholder.imported &&
             placeholder.otp_verified
         ) {
