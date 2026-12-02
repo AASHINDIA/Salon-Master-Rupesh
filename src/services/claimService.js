@@ -29,6 +29,8 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 
 export { ClaimError };
 
+const isValidObjectId = (id) => /^[0-9a-fA-F]{24}$/.test(String(id || ''));
+
 const getSalonPhone = (salon, fallbackUser) => {
     const raw = salon?.whatsapp_number || salon?.contact_number || fallbackUser?.whatsapp_number || '';
     return normalizePhone(raw).normalized || '';
@@ -102,7 +104,20 @@ export const startClaim = async ({
     deviceId = null,
     req = null,
 }) => {
-    const salon = await resolveSalon({ salonId, contactNo });
+    // A resend may only carry the claim token. Resolve the salon from the live
+    // claim so the client does not have to remember the original identifier.
+    let resolvedSalonId = salonId;
+    if (!resolvedSalonId && !contactNo && claimToken) {
+        const tokenClaim = await SalonClaim.findOne({
+            claim_token: claimToken,
+            active: true,
+        })
+            .select('salon_id')
+            .lean();
+        resolvedSalonId = tokenClaim?.salon_id || null;
+    }
+
+    const salon = await resolveSalon({ salonId: resolvedSalonId, contactNo });
 
     if (!salon) {
         throw new ClaimError('SALON_NOT_FOUND', 'Salon not found', 404);
@@ -188,6 +203,24 @@ export const startClaim = async ({
                 'CLAIM_IN_PROGRESS',
                 'A claim is already in progress for this business.',
                 409
+            );
+        }
+
+        // Once the phone is proven the claim is waiting on documents, review or
+        // a transfer cooling period. Re-sending an OTP must never reset those
+        // states (it would drop the claim out of the review queue).
+        if (
+            ['DOCS_REQUIRED', 'UNDER_REVIEW', 'MORE_INFO_NEEDED', 'COOLING'].includes(
+                claim.status
+            )
+        ) {
+            throw new ClaimError(
+                'CLAIM_ALREADY_VERIFIED',
+                claim.status === 'COOLING'
+                    ? 'This transfer is already in its cooling period.'
+                    : 'The phone for this claim is already verified. No new OTP is required.',
+                409,
+                { status: claim.status }
             );
         }
 
@@ -319,6 +352,9 @@ export const verifyClaim = async ({
     let claim = null;
 
     if (claimId) {
+        if (!isValidObjectId(claimId)) {
+            throw new ClaimError('CLAIM_NOT_FOUND', 'Claim not found', 404);
+        }
         claim = await SalonClaim.findById(claimId);
     } else {
         // Legacy clients only send the salon. Resolve the single active claim.
@@ -607,6 +643,10 @@ export const verifyClaim = async ({
 };
 
 export const cancelClaim = async ({ claimId, claimToken, userId = null }) => {
+    if (!isValidObjectId(claimId)) {
+        throw new ClaimError('CLAIM_NOT_FOUND', 'Claim not found', 404);
+    }
+
     const claim = await SalonClaim.findById(claimId);
 
     if (!claim) {
@@ -673,6 +713,10 @@ export const getClaimStatus = async ({ salonId, contactNo, userId = null }) => {
         .select('_id status expires_at claimant_id')
         .lean();
 
+    const claimableStatus = !['DISPUTED', 'SUSPENDED'].includes(
+        salon.claim_status || 'UNCLAIMED'
+    );
+
     return {
         salonId: salon._id,
         salon_name: salon.salon_name || '',
@@ -681,7 +725,13 @@ export const getClaimStatus = async ({ salonId, contactNo, userId = null }) => {
         claim_status: salon.is_claimed
             ? 'VERIFIED'
             : (salon.claim_status || 'UNCLAIMED'),
-        can_claim: !salon.is_claimed && Boolean(phone) && !activeClaim,
+        can_claim:
+            !salon.is_claimed &&
+            Boolean(phone) &&
+            !activeClaim &&
+            claimableStatus &&
+            !salon.is_suppressed &&
+            !salon.is_deleted,
         has_active_claim: Boolean(activeClaim),
         active_claim: activeClaim
             ? {
@@ -723,6 +773,10 @@ export const submitClaimDocuments = async ({
     note = null,
     ip = null,
 }) => {
+    if (!isValidObjectId(claimId)) {
+        throw new ClaimError('CLAIM_NOT_FOUND', 'Claim not found', 404);
+    }
+
     const claim = await SalonClaim.findById(claimId);
     if (!claim) {
         throw new ClaimError('CLAIM_NOT_FOUND', 'Claim not found', 404);
@@ -834,6 +888,10 @@ export const listClaimsForReview = async ({
 };
 
 export const getClaimDetail = async (claimId) => {
+    if (!isValidObjectId(claimId)) {
+        throw new ClaimError('CLAIM_NOT_FOUND', 'Claim not found', 404);
+    }
+
     const claim = await SalonClaim.findById(claimId)
         .populate('salon_id')
         .populate('claimant_id', 'name whatsapp_number email createdAt')
@@ -886,6 +944,10 @@ export const reviewClaim = async ({
     reason = null,
     ip = null,
 }) => {
+    if (!isValidObjectId(claimId)) {
+        throw new ClaimError('CLAIM_NOT_FOUND', 'Claim not found', 404);
+    }
+
     const claim = await SalonClaim.findById(claimId);
     if (!claim) {
         throw new ClaimError('CLAIM_NOT_FOUND', 'Claim not found', 404);
@@ -908,6 +970,12 @@ export const reviewClaim = async ({
         claim.reviewed_by = adminId;
         claim.reviewed_at = new Date();
         claim.reviewer_note = reason || 'More information is required.';
+        // Make sure the follow-up upload passes the document count check even
+        // for claims that were originally auto-approved without documents.
+        claim.required_docs = claim.required_docs || 1;
+        for (const doc of claim.documents || []) {
+            if (!doc.reviewer_note) doc.reviewer_note = claim.reviewer_note;
+        }
         await claim.save();
 
         await logAudit({
@@ -921,7 +989,11 @@ export const reviewClaim = async ({
         });
 
         if (claim.claimant_id) {
-            await notifyDocsRequired(claim.claimant_id, { salon_name: '' }, 1);
+            await notifyDocsRequired(
+                claim.claimant_id,
+                { salon_name: '' },
+                claim.required_docs
+            );
         }
 
         return claim;
@@ -934,6 +1006,12 @@ export const reviewClaim = async ({
         claim.reviewed_by = adminId;
         claim.reviewed_at = new Date();
         claim.claim_token = null;
+        for (const doc of claim.documents || []) {
+            if (doc.status !== 'REJECTED') {
+                doc.status = 'REJECTED';
+                doc.reviewer_note = doc.reviewer_note || claim.rejection_reason;
+            }
+        }
         await claim.save();
 
         await releaseSalon(claim.salon_id);
@@ -998,6 +1076,9 @@ export const reviewClaim = async ({
     claim.reviewed_by = adminId;
     claim.reviewed_at = new Date();
     claim.claim_token = null;
+    for (const doc of claim.documents || []) {
+        if (doc.status === 'PENDING') doc.status = 'APPROVED';
+    }
     await claim.save();
 
     await logAudit({

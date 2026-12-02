@@ -10,6 +10,7 @@ import {
     setSalonHighValue,
     assignVerification,
     listVerifications,
+    listAgents,
     completeVerification,
     mergeListings,
     listFlags,
@@ -38,6 +39,7 @@ router.post('/salons/:salonId/high-value', setSalonHighValue);
 router.post('/salons/merge', mergeListings);
 
 // Field verification
+router.get('/claim-agents', listAgents);
 router.post('/verifications', assignVerification);
 router.get('/verifications', listVerifications);
 router.post('/verifications/:verificationId/complete', completeVerification);

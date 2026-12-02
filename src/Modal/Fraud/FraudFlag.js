@@ -7,7 +7,7 @@ import mongoose from 'mongoose';
 const fraudFlagSchema = new mongoose.Schema({
     entity_type: {
         type: String,
-        enum: ['USER', 'PHONE', 'DEVICE', 'IP', 'DOC_HASH'],
+        enum: ['USER', 'SALON', 'PHONE', 'EMAIL', 'DEVICE', 'IP', 'DOC_HASH'],
         required: true,
     },
     entity_value: {
@@ -21,7 +21,7 @@ const fraudFlagSchema = new mongoose.Schema({
     },
     severity: {
         type: String,
-        enum: ['LOW', 'MEDIUM', 'HIGH'],
+        enum: ['LOW', 'MEDIUM', 'HIGH', 'CRITICAL'],
         default: 'MEDIUM',
     },
     active: {

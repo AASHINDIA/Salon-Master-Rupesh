@@ -119,6 +119,7 @@ Base: `/api/v1/admin` — requires `domain_type` `admin` or `superadmin`.
 | `POST` | `/disputes/:disputeId/resolve` | Admin decision |
 | `POST` | `/salons/:salonId/high-value` | Flag high-value listing |
 | `POST` | `/salons/merge` | Merge duplicate listing |
+| `GET` | `/claim-agents` | Field-agent picker |
 | `POST` | `/verifications` | Assign field agent |
 | `GET` | `/verifications` | Agent queue |
 | `POST` | `/verifications/:verificationId/complete` | Record visit |

@@ -9,7 +9,13 @@ import { ClaimError } from './claimError.js';
 import { logAudit } from './auditService.js';
 import { notifyUser } from './notificationService.js';
 
+const isValidObjectId = (id) => /^[0-9a-fA-F]{24}$/.test(String(id || ''));
+
 const assertSalon = async (salonId) => {
+    if (!isValidObjectId(salonId)) {
+        throw new ClaimError('SALON_NOT_FOUND', 'Salon not found', 404);
+    }
+
     const salon = await Salon.findById(salonId);
     if (!salon) {
         throw new ClaimError('SALON_NOT_FOUND', 'Salon not found', 404);
@@ -46,9 +52,35 @@ export const assignFieldVerification = async ({
 }) => {
     const salon = await assertSalon(salonId);
 
-    const agent = await User.findById(agentId).select('_id name domain_type');
-    if (!agent) {
-        throw new ClaimError('AGENT_NOT_FOUND', 'Field agent not found.', 404);
+    if (!agentId) {
+        throw new ClaimError('AGENT_REQUIRED', 'Select a field agent.', 422);
+    }
+
+    const agent = await User.findById(agentId).select('_id name domain_type isSuspended');
+    if (!agent || agent.isSuspended) {
+        throw new ClaimError('AGENT_NOT_FOUND', 'Field agent not found or suspended.', 404);
+    }
+
+    // The claim must belong to the listing being verified; otherwise a typo
+    // would move an unrelated claim into the field-agent flow.
+    if (claimId) {
+        if (!isValidObjectId(claimId)) {
+            throw new ClaimError('CLAIM_NOT_FOUND', 'Claim not found', 404);
+        }
+
+        const claim = await SalonClaim.findOne({ _id: claimId, salon_id: salon._id })
+            .select('_id active')
+            .lean();
+        if (!claim) {
+            throw new ClaimError(
+                'CLAIM_NOT_FOUND',
+                'That claim does not belong to this listing.',
+                404
+            );
+        }
+        if (!claim.active) {
+            throw new ClaimError('CLAIM_NOT_ACTIVE', 'This claim is already closed.', 410);
+        }
     }
 
     const existing = await FieldVerification.findOne({
@@ -112,13 +144,21 @@ export const completeFieldVerification = async ({
     photos = [],
     location = null,
     ip = null,
+    actorIsAdmin = false,
 }) => {
+    if (!isValidObjectId(verificationId)) {
+        throw new ClaimError('VERIFICATION_NOT_FOUND', 'Verification not found', 404);
+    }
+
     const verification = await FieldVerification.findById(verificationId);
     if (!verification) {
         throw new ClaimError('VERIFICATION_NOT_FOUND', 'Verification not found', 404);
     }
 
-    if (String(verification.agent_id) !== String(agentId)) {
+    // Admins can close a verification on behalf of the assigned agent (for
+    // example when the agent reports back outside the app). Agents can only
+    // close their own assignment.
+    if (!actorIsAdmin && String(verification.agent_id) !== String(agentId)) {
         throw new ClaimError('FORBIDDEN', 'This verification is assigned to another agent.', 403);
     }
 
@@ -169,7 +209,7 @@ export const completeFieldVerification = async ({
     }
 
     await logAudit({
-        actorType: 'USER',
+        actorType: actorIsAdmin ? 'ADMIN' : 'USER',
         actorId: agentId,
         action: 'FIELD_VERIFICATION_COMPLETED',
         entityType: 'FieldVerification',
@@ -178,6 +218,7 @@ export const completeFieldVerification = async ({
             salonId: String(verification.salon_id),
             claimId: verification.claim_id ? String(verification.claim_id) : null,
             result,
+            completedOnBehalf: actorIsAdmin,
         },
         ip,
     });
@@ -284,6 +325,9 @@ export const mergeSalons = async ({ primaryId, duplicateId, adminId, ip = null }
     return { primary, duplicate };
 };
 
+export const FRAUD_ENTITY_TYPES = ['USER', 'SALON', 'PHONE', 'EMAIL', 'IP', 'DEVICE', 'DOC_HASH'];
+export const FRAUD_SEVERITIES = ['LOW', 'MEDIUM', 'HIGH', 'CRITICAL'];
+
 export const createFraudFlag = async ({
     entityType,
     entityValue,
@@ -293,17 +337,47 @@ export const createFraudFlag = async ({
     expiresAt = null,
     ip = null,
 }) => {
-    if (!entityType || !entityValue || !reason) {
+    const value = String(entityValue || '').trim();
+    const flagReason = String(reason || '').trim();
+
+    if (!entityType || !value || !flagReason) {
         throw new ClaimError('INVALID_FLAG', 'entityType, entityValue and reason are required.', 422);
     }
 
+    const type = String(entityType).toUpperCase();
+    const level = String(severity || 'MEDIUM').toUpperCase();
+
+    if (!FRAUD_ENTITY_TYPES.includes(type)) {
+        throw new ClaimError(
+            'INVALID_ENTITY_TYPE',
+            `entityType must be one of ${FRAUD_ENTITY_TYPES.join(', ')}.`,
+            422
+        );
+    }
+
+    if (!FRAUD_SEVERITIES.includes(level)) {
+        throw new ClaimError(
+            'INVALID_SEVERITY',
+            `severity must be one of ${FRAUD_SEVERITIES.join(', ')}.`,
+            422
+        );
+    }
+
+    let expires = null;
+    if (expiresAt) {
+        expires = new Date(expiresAt);
+        if (Number.isNaN(expires.getTime())) {
+            throw new ClaimError('INVALID_EXPIRY', 'expiresAt must be a valid date.', 422);
+        }
+    }
+
     const flag = await FraudFlag.create({
-        entity_type: entityType,
-        entity_value: String(entityValue),
-        reason,
-        severity,
+        entity_type: type,
+        entity_value: value,
+        reason: flagReason,
+        severity: level,
         created_by: adminId,
-        expires_at: expiresAt ? new Date(expiresAt) : null,
+        expires_at: expires,
     });
 
     await logAudit({
@@ -312,16 +386,51 @@ export const createFraudFlag = async ({
         action: 'FRAUD_FLAG_CREATED',
         entityType: 'FraudFlag',
         entityId: flag._id,
-        metadata: { entityType, entityValue: String(entityValue), reason, severity },
+        metadata: {
+            entityType: type,
+            entityValue: value,
+            reason: flagReason,
+            severity: level,
+        },
         ip,
     });
 
     return flag;
 };
 
+/**
+ * Users that can be assigned a physical verification. The field-agent app is
+ * not part of this repo, so admins pick any active admin/sales/worker account.
+ */
+export const listFieldAgents = async ({ search = '' } = {}) => {
+    const query = {
+        domain_type: { $in: ['admin', 'sales', 'worker'] },
+        isSuspended: { $ne: true },
+    };
+
+    if (search) {
+        query.$or = [
+            { name: { $regex: search, $options: 'i' } },
+            { whatsapp_number: { $regex: search, $options: 'i' } },
+            { email: { $regex: search, $options: 'i' } },
+        ];
+    }
+
+    return User.find(query)
+        .select('_id name email whatsapp_number domain_type')
+        .sort({ name: 1 })
+        .limit(200)
+        .lean();
+};
+
 export const listFraudFlags = async ({ active = true, page = 1, limit = 20 }) => {
     const query = {};
-    if (active !== 'ALL') query.active = active === true || active === 'true';
+    const normalized =
+        typeof active === 'string' ? active.toUpperCase() : active;
+
+    if (normalized !== 'ALL') {
+        query.active = normalized === true || normalized === 'TRUE';
+    }
 
     const safeLimit = Math.min(Math.max(Number(limit) || 20, 1), 100);
     const safePage = Math.max(Number(page) || 1, 1);
@@ -345,9 +454,17 @@ export const listFraudFlags = async ({ active = true, page = 1, limit = 20 }) =>
 };
 
 export const resolveFraudFlag = async ({ flagId, adminId, ip = null }) => {
+    if (!isValidObjectId(flagId)) {
+        throw new ClaimError('FLAG_NOT_FOUND', 'Fraud flag not found', 404);
+    }
+
     const flag = await FraudFlag.findById(flagId);
     if (!flag) {
         throw new ClaimError('FLAG_NOT_FOUND', 'Fraud flag not found', 404);
+    }
+
+    if (!flag.active) {
+        return flag;
     }
 
     flag.active = false;

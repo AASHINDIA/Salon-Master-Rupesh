@@ -30,7 +30,9 @@ const respondWithError = (res, error, fallbackMessage) => {
 
 const readSalonRef = (source = {}) => ({
     salonId: source.salonId || source.salon_id,
-    contactNo: source.contact_no || source.whatsapp_number,
+    // Accept every spelling the clients have used: contactNo (public app),
+    // contact_no (legacy body) and whatsapp_number (listing field).
+    contactNo: source.contactNo || source.contact_no || source.whatsapp_number,
 });
 
 /**
@@ -163,6 +165,14 @@ export const uploadClaimDocuments = async (req, res) => {
         const { claimId, claimToken, note, doc_type } = req.body;
         const files = Array.isArray(req.files) ? req.files : [];
 
+        if (!claimId) {
+            return res.status(422).json({
+                success: false,
+                code: 'CLAIM_ID_REQUIRED',
+                message: 'claimId is required to upload documents.',
+            });
+        }
+
         if (!files.length) {
             return res.status(422).json({
                 success: false,
@@ -234,6 +244,14 @@ export const getMyClaims = async (req, res) => {
 export const cancelClaimRequest = async (req, res) => {
     try {
         const { claimId, claimToken } = req.body;
+
+        if (!claimId) {
+            return res.status(422).json({
+                success: false,
+                code: 'CLAIM_ID_REQUIRED',
+                message: 'claimId is required to cancel a claim.',
+            });
+        }
 
         const claim = await cancelClaim({
             claimId,

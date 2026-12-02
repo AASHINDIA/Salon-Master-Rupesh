@@ -13,6 +13,7 @@ import {
     assignFieldVerification,
     completeFieldVerification,
     listFieldVerifications,
+    listFieldAgents,
     mergeSalons,
     listFraudFlags,
     createFraudFlag,
@@ -180,10 +181,10 @@ export const assignVerification = async (req, res) => {
 
 export const listVerifications = async (req, res) => {
     try {
-        const isAdmin = ['admin', 'superadmin'].includes(req.user.domain_type);
-
+        // This router is admin/superadmin only, so an admin may filter by any
+        // agent. A null agentId lists the whole queue.
         const data = await listFieldVerifications({
-            agentId: isAdmin ? (req.query.agentId || null) : req.user._id,
+            agentId: req.query.agentId || null,
             status: req.query.status || 'ASSIGNED',
             page: req.query.page,
             limit: req.query.limit,
@@ -192,6 +193,15 @@ export const listVerifications = async (req, res) => {
         return res.status(200).json({ success: true, data });
     } catch (error) {
         return respond(res, error, 'Unable to list field verifications');
+    }
+};
+
+export const listAgents = async (req, res) => {
+    try {
+        const agents = await listFieldAgents({ search: req.query.search || '' });
+        return res.status(200).json({ success: true, data: agents });
+    } catch (error) {
+        return respond(res, error, 'Unable to list field agents');
     }
 };
 
@@ -209,6 +219,7 @@ export const completeVerification = async (req, res) => {
             photos: req.body.photos,
             location: req.body.location,
             ip: req.ip,
+            actorIsAdmin: true,
         });
 
         return res.status(200).json({ success: true, data: verification });
