@@ -511,7 +511,7 @@ All errors:
 
 | Scenario | Behaviour |
 |----------|-----------|
-| Wallet missing for a legacy user | `GET /wallet` lazily creates a zero-balance wallet (no bonus). |
+| Wallet missing for a legacy user | `GET /wallet` and all mutation endpoints (`/debit`, `/credit`, `/transfer`, `/hold`, etc.) lazily create a zero-balance wallet (no bonus). |
 | Registration bonus config invalid | Clamped to 0–500; default 50. |
 | Two concurrent registrations | Unique `userId` index; loser returns the winner’s wallet; bonus credited once. |
 | Duplicate debit/credit with same key | Pre-check returns original transaction (`idempotentReplay: true`). |

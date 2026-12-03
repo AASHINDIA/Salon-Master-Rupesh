@@ -20,7 +20,9 @@ import { v4 as uuidv4 } from 'uuid';
 
 /**
  * Find the caller's wallet, optionally inside a transaction session.
- * Throws a 404 AppError instead of dereferencing `null`.
+ * For NEW users (signup): throws 404 — provisioning happens at registration.
+ * For OLD users (legacy): lazily creates a zero-balance wallet (no bonus).
+ * Use `requireWalletForMutation` inside write operations that need a transaction.
  */
 const requireWallet = async (userId, session = null) => {
   const query = Wallet.findOne({ userId });
@@ -28,6 +30,48 @@ const requireWallet = async (userId, session = null) => {
   const wallet = await query;
   if (!wallet) throw new AppError(404, 'Wallet not found');
   return wallet;
+};
+
+/**
+ * Get existing wallet or lazily create one for legacy users.
+ * Used by GET /wallet and read operations — no transaction needed.
+ * Creates zero-balance wallet (no signup bonus) for users registered before wallet feature.
+ */
+const getOrCreateWallet = async (userId) => {
+  let wallet = await Wallet.findOne({ userId });
+  if (wallet) return wallet;
+
+  wallet = await Wallet.create({
+    userId,
+    balance: 0,
+    heldBalance: 0,
+    currency: 'INR',
+    status: 'ACTIVE',
+  });
+  return wallet;
+};
+
+/**
+ * Get existing wallet or lazily create one for legacy users, inside a transaction.
+ * Used by mutation endpoints (debit, credit, transfer, hold, etc.).
+ */
+const requireWalletForMutation = async (userId, session) => {
+  let wallet = await Wallet.findOne({ userId }).session(session);
+  if (wallet) return wallet;
+
+  const [created] = await Wallet.create(
+    [
+      {
+        userId,
+        balance: 0,
+        heldBalance: 0,
+        currency: 'INR',
+        status: 'ACTIVE',
+      },
+    ],
+    { session }
+  );
+  return created;
 };
 
 /**
@@ -88,16 +132,17 @@ const findExistingOrConflict = async (walletId, idempotencyKey) => {
  *  - idempotency pre-check (returns the original transaction on replay)
  *  - multi-document transaction via the retrying `withTransaction` callback API
  *  - duplicate-key recovery for concurrent identical requests
+ *  - lazy wallet creation for legacy users (zero balance, no bonus)
  */
 const executeMutation = async ({ req, idempotencyKey, work }) => {
-  const wallet = await requireWallet(req.user.id);
+  const wallet = await getOrCreateWallet(req.user.id);
 
   const existing = await findExistingOrConflict(wallet._id, idempotencyKey);
   if (existing) return { replayed: true, transaction: existing };
 
   try {
     const result = await withTransaction(async (session) => {
-      const sessionWallet = await requireWallet(req.user.id, session);
+      const sessionWallet = await requireWalletForMutation(req.user.id, session);
       return work(sessionWallet, session);
     });
     return { replayed: false, result };
@@ -118,12 +163,7 @@ const executeMutation = async ({ req, idempotencyKey, work }) => {
  */
 export const getWallet = async (req, res, next) => {
   try {
-    let wallet = await Wallet.findOne({ userId: req.user.id });
-    if (!wallet) {
-      // Lazily create a zero-balance wallet for accounts that predate wallet
-      // provisioning. The signup bonus is never applied here.
-      wallet = (await ensureUserWallet(req.user.id)).wallet;
-    }
+    const wallet = await getOrCreateWallet(req.user.id);
     respond(res, wallet);
   } catch (error) {
     sendError(res, next, error, 'Get wallet');
@@ -305,7 +345,7 @@ export const captureHold = async (req, res, next) => {
 export const getTransactions = async (req, res, next) => {
   try {
     const { cursor, limit = 20 } = req.query;
-    const wallet = await requireWallet(req.user.id);
+    const wallet = await getOrCreateWallet(req.user.id);
 
     if (cursor && !mongoose.isValidObjectId(cursor)) {
       throw new AppError(400, 'Invalid cursor');
@@ -346,7 +386,7 @@ export const getTransaction = async (req, res, next) => {
     const { id } = req.params;
     if (!mongoose.isValidObjectId(id)) throw new AppError(400, 'Invalid transaction id');
 
-    const wallet = await requireWallet(req.user.id);
+    const wallet = await getOrCreateWallet(req.user.id);
     const transaction = await Transaction.findOne({ _id: id, walletId: wallet._id }).lean();
     if (!transaction) throw new AppError(404, 'Transaction not found');
 
