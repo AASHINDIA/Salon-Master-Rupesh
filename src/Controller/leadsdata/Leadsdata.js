@@ -1,6 +1,7 @@
 // controllers/leadsdata/Leadsdata.js
 import EmployeeLeads from "../../Modal/Leaddata/empleads.js";
 import SalonLeads from "../../Modal/Leaddata/salonLeads.js";
+import Salon from "../../Modal/Salon/Salon.js";
 import {
   parsePagination,
   handleError,
@@ -8,6 +9,8 @@ import {
   buildSalonPayload,
   buildDateFilter,
 } from "./leadHelpers.js";
+import { unlock, hasAccess, resolvePrice } from "../../services/paywallService.js";
+import { AppError } from "../../core/errorHandler.js";
 
 /* ============ EMPLOYEE LEADS ============ */
 
@@ -296,5 +299,48 @@ export const exportLeads = async (req, res) => {
     return res.status(200).send(csv);
   } catch (error) {
     return handleError(res, error);
+  }
+};
+
+// POST /salon-leads/:id/unlock
+export const unlockSalonLead = async (req, res) => {
+  try {
+    const leadId = req.params.id;
+    const ownerId = req.user._id;
+
+    const lead = await SalonLeads.findById(leadId).lean();
+    if (!lead) return res.status(404).json({ message: "Salon lead not found" });
+
+    // Verify salon ownership
+    const salon = await Salon.findOne({ salon_name: lead.salonName }).lean();
+    if (!salon || salon.user_id.toString() !== ownerId) {
+      return res.status(403).json({ message: "Not authorized to unlock this lead" });
+    }
+
+    // Check if already unlocked
+    const alreadyUnlocked = await hasAccess(ownerId, 'LEAD_CONTACT', leadId);
+    if (alreadyUnlocked) {
+      return res.status(409).json({ message: "Lead already unlocked" });
+    }
+
+    // Resolve price
+    const pricePaise = await resolvePrice({ resourceType: 'LEAD_CONTACT', resourceId: leadId });
+
+    // Perform unlock (wallet debit + entitlement creation)
+    const result = await unlock({ ownerId, resourceType: 'LEAD_CONTACT', resourceId: leadId });
+
+    return res.json({
+      success: true,
+      data: {
+        ...result,
+        is_unlocked: true,
+        unlock_price_paise: pricePaise,
+      },
+    });
+  } catch (error) {
+    if (error instanceof AppError) {
+      return res.status(error.statusCode).json({ success: false, error: { code: error.statusCode, message: error.message } });
+    }
+    return res.status(500).json({ success: false, error: { code: 500, message: error.message } });
   }
 };

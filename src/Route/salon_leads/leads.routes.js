@@ -12,6 +12,7 @@ import {
     createLead,
     getAllLeads,
     exportLeads,
+    unlockSalonLead,
 } from "../../Controller/leadsdata/Leadsdata.js";
 const router = express.Router();
 
@@ -32,5 +33,7 @@ router.get("/salon-leads/:id", getSalonLeadById);
 router.post("/leads", createLead);
 router.get("/leads", getAllLeads);
 router.get("/export", exportLeads);
+
+router.post("/salon-leads/:id/unlock", unlockSalonLead);
 
 export default router;

@@ -1,276 +1,357 @@
+import mongoose from 'mongoose';
 import { Wallet, Transaction } from '../../models/index.js';
-import { getSession } from '../../Config/db.js';
 import { logger } from '../../core/logger.js';
-import { 
-  creditWallet as svcCreditWallet, 
-  debitWallet as svcDebitWallet, 
-  holdWallet as svcHoldWallet, 
-  releaseHold as svcReleaseHold, 
-  captureHold as svcCaptureHold, 
-  transferBetweenWallets 
+import { AppError } from '../../core/errorHandler.js';
+import {
+  withTransaction,
+  isDuplicateKeyError,
+  findAfterDuplicate,
+} from '../../core/transaction.js';
+import { ensureUserWallet } from '../../services/walletProvisioning.js';
+import {
+  creditWallet as svcCreditWallet,
+  debitWallet as svcDebitWallet,
+  holdWallet as svcHoldWallet,
+  releaseHold as svcReleaseHold,
+  captureHold as svcCaptureHold,
+  transferBetweenWallets,
 } from './service.js';
 import { v4 as uuidv4 } from 'uuid';
 
 /**
- * Get wallet balance
+ * Find the caller's wallet, optionally inside a transaction session.
+ * Throws a 404 AppError instead of dereferencing `null`.
  */
-export const getWallet = async (req, res) => {
-  try {
-    const wallet = await Wallet.findOne({ userId: req.user.id });
-    if (!wallet) {
-      return res.status(404).json({ success: false, error: { code: 404, message: 'Wallet not found' } });
-    }
-    res.json({ success: true, data: wallet });
-  } catch (error) {
-    logger.error({ err: error, requestId: req.id }, 'Get wallet failed');
-    res.status(500).json({ success: false, error: { code: 500, message: 'Internal Server Error' } });
-  }
+const requireWallet = async (userId, session = null) => {
+  const query = Wallet.findOne({ userId });
+  if (session) query.session(session);
+  const wallet = await query;
+  if (!wallet) throw new AppError(404, 'Wallet not found');
+  return wallet;
 };
 
 /**
- * Debit wallet
+ * Translate low-level service errors into HTTP-aware AppErrors so the
+ * application error handler returns the correct status code instead of a
+ * blanket 500.
  */
-export const debitWallet = async (req, res) => {
-  try {
-    const { amount, idempotencyKey } = req.body;
-    const wallet = await Wallet.findOne({ userId: req.user.id });
-    
-    const session = await getSession();
-    session.startTransaction();
-    
-    try {
-      const result = await svcDebitWallet(wallet._id, amount, uuidv4(), session, {
-        idempotencyKey,
-        referenceType: 'MANUAL',
-      });
-      
-      await session.commitTransaction();
-      res.json({ success: true, data: result });
-    } catch (error) {
-      await session.abortTransaction();
-      throw error;
-    } finally {
-      await session.endSession();
-    }
-  } catch (error) {
-    logger.error({ err: error, requestId: req.id }, 'Debit wallet failed');
-    res.status(500).json({ success: false, error: { code: 500, message: error.message } });
+const mapError = (error) => {
+  if (error instanceof AppError) return error;
+  if (isDuplicateKeyError(error)) return new AppError(409, 'Duplicate transaction');
+
+  const message = error?.message || 'Internal Server Error';
+  if (/Insufficient held balance/i.test(message)) return new AppError(422, message);
+  if (/Insufficient funds/i.test(message)) return new AppError(422, message);
+  if (/Hold transaction not found/i.test(message)) return new AppError(404, message);
+  if (/Hold amount/i.test(message)) return new AppError(422, message);
+  if (/Self-transfer/i.test(message)) return new AppError(400, message);
+  if (/Target wallet not found/i.test(message)) return new AppError(404, message);
+  if (/One or both wallets not found or not active/i.test(message)) return new AppError(409, message);
+  if (/Wallet not found or not active/i.test(message)) return new AppError(409, message);
+  if (/Wallet not found/i.test(message)) return new AppError(404, message);
+  if (/Invalid .*id|Cast to ObjectId/i.test(message)) return new AppError(400, 'Invalid identifier');
+  if (/idempotencyKey is required/i.test(message)) return new AppError(400, message);
+  if (/Invalid amount/i.test(message)) return new AppError(400, message);
+
+  return new AppError(500, 'Internal Server Error');
+};
+
+const sendError = (res, next, error, context) => {
+  const appError = mapError(error);
+  if (appError.code >= 500) {
+    logger.error({ err: error, requestId: res.req?.id }, `${context} failed`);
   }
+  return next(appError);
+};
+
+const respond = (res, data, status = 200) =>
+  res.status(status).json({ success: true, data });
+
+const replayResponse = (res, transaction) =>
+  res.status(200).json({
+    success: true,
+    data: { transaction, idempotentReplay: true },
+  });
+
+const findExistingTxn = (walletId, idempotencyKey) =>
+  Transaction.findOne({ walletId, idempotencyKey }).lean();
+
+const findExistingOrConflict = async (walletId, idempotencyKey) => {
+  const existing = await findExistingTxn(walletId, idempotencyKey);
+  if (!existing) return null;
+  if (existing.status === 'SUCCESS') return existing;
+  throw new AppError(409, `Transaction is already ${existing.status.toLowerCase()}`);
 };
 
 /**
- * Credit wallet
+ * Run a wallet mutation with:
+ *  - idempotency pre-check (returns the original transaction on replay)
+ *  - multi-document transaction via the retrying `withTransaction` callback API
+ *  - duplicate-key recovery for concurrent identical requests
  */
-export const creditWallet = async (req, res) => {
-  try {
-    const { amount, idempotencyKey } = req.body;
-    const wallet = await Wallet.findOne({ userId: req.user.id });
-    
-    const session = await getSession();
-    session.startTransaction();
-    
-    try {
-      const result = await svcCreditWallet(wallet._id, amount, uuidv4(), session, {
-        idempotencyKey,
-        referenceType: 'MANUAL',
-      });
-      
-      await session.commitTransaction();
-      res.json({ success: true, data: result });
-    } catch (error) {
-      await session.abortTransaction();
-      throw error;
-    } finally {
-      await session.endSession();
-    }
-  } catch (error) {
-    logger.error({ err: error, requestId: req.id }, 'Credit wallet failed');
-    res.status(500).json({ success: false, error: { code: 500, message: error.message } });
-  }
-};
+const executeMutation = async ({ req, idempotencyKey, work }) => {
+  const wallet = await requireWallet(req.user.id);
 
-/**
- * Transfer between wallets
- */
-export const transferWallet = async (req, res) => {
+  const existing = await findExistingOrConflict(wallet._id, idempotencyKey);
+  if (existing) return { replayed: true, transaction: existing };
+
   try {
-    const { amount, toWalletId, idempotencyKey } = req.body;
-    const fromWallet = await Wallet.findOne({ userId: req.user.id });
-    const toWallet = await Wallet.findOne({ _id: toWalletId });
-    
-    if (!toWallet) {
-      return res.status(404).json({ success: false, error: { code: 404, message: 'Target wallet not found' } });
-    }
-    
-    const session = await getSession();
-    session.startTransaction();
-    
-    try {
-      const result = await transferBetweenWallets(
-        fromWallet._id, 
-        toWallet._id, 
-        amount, 
-        uuidv4(), 
-        session, 
-        { idempotencyKey }
+    const result = await withTransaction(async (session) => {
+      const sessionWallet = await requireWallet(req.user.id, session);
+      return work(sessionWallet, session);
+    });
+    return { replayed: false, result };
+  } catch (error) {
+    if (isDuplicateKeyError(error)) {
+      const transaction = await findAfterDuplicate(() =>
+        findExistingTxn(wallet._id, idempotencyKey)
       );
-      
-      await session.commitTransaction();
-      res.json({ success: true, data: result });
-    } catch (error) {
-      await session.abortTransaction();
-      throw error;
-    } finally {
-      await session.endSession();
+      if (transaction) return { replayed: true, transaction };
     }
-  } catch (error) {
-    logger.error({ err: error, requestId: req.id }, 'Transfer wallet failed');
-    res.status(500).json({ success: false, error: { code: 500, message: error.message } });
+    throw error;
   }
 };
 
 /**
- * Hold amount in wallet
+ * GET /api/v1/wallet
+ * Get current wallet balance.
  */
-export const holdWallet = async (req, res) => {
+export const getWallet = async (req, res, next) => {
   try {
-    const { amount, idempotencyKey } = req.body;
-    const wallet = await Wallet.findOne({ userId: req.user.id });
-    
-    const session = await getSession();
-    session.startTransaction();
-    
-    try {
-      const result = await svcHoldWallet(wallet._id, amount, uuidv4(), session, {
-        idempotencyKey,
-        referenceType: 'MANUAL',
-      });
-      
-      await session.commitTransaction();
-      res.json({ success: true, data: result });
-    } catch (error) {
-      await session.abortTransaction();
-      throw error;
-    } finally {
-      await session.endSession();
+    let wallet = await Wallet.findOne({ userId: req.user.id });
+    if (!wallet) {
+      // Lazily create a zero-balance wallet for accounts that predate wallet
+      // provisioning. The signup bonus is never applied here.
+      wallet = (await ensureUserWallet(req.user.id)).wallet;
     }
+    respond(res, wallet);
   } catch (error) {
-    logger.error({ err: error, requestId: req.id }, 'Hold wallet failed');
-    res.status(500).json({ success: false, error: { code: 500, message: error.message } });
+    sendError(res, next, error, 'Get wallet');
   }
 };
 
 /**
- * Release hold
+ * POST /api/v1/wallet/debit
  */
-export const releaseHold = async (req, res) => {
+export const debitWallet = async (req, res, next) => {
+  const { amount, idempotencyKey } = req.body;
   try {
-    const { holdTxnId, amount, idempotencyKey } = req.body;
-    const wallet = await Wallet.findOne({ userId: req.user.id });
-    
-    const session = await getSession();
-    session.startTransaction();
-    
-    try {
-      const result = await svcReleaseHold(wallet._id, amount, holdTxnId, session, {
-        idempotencyKey,
-        referenceType: 'HOLD',
-        referenceId: holdTxnId,
-      });
-      
-      await session.commitTransaction();
-      res.json({ success: true, data: result });
-    } catch (error) {
-      await session.abortTransaction();
-      throw error;
-    } finally {
-      await session.endSession();
-    }
+    const outcome = await executeMutation({
+      req,
+      idempotencyKey,
+      work: (wallet, session) =>
+        svcDebitWallet(wallet._id, amount, uuidv4(), session, {
+          idempotencyKey,
+          referenceType: 'MANUAL',
+        }),
+    });
+    if (outcome.replayed) return replayResponse(res, outcome.transaction);
+    return respond(res, outcome.result);
   } catch (error) {
-    logger.error({ err: error, requestId: req.id }, 'Release hold failed');
-    res.status(500).json({ success: false, error: { code: 500, message: error.message } });
+    return sendError(res, next, error, 'Debit wallet');
   }
 };
 
 /**
- * Capture hold
+ * POST /api/v1/wallet/credit
  */
-export const captureHold = async (req, res) => {
+export const creditWallet = async (req, res, next) => {
+  const { amount, idempotencyKey } = req.body;
   try {
-    const { holdTxnId, amount, idempotencyKey } = req.body;
-    const wallet = await Wallet.findOne({ userId: req.user.id });
-    
-    const session = await getSession();
-    session.startTransaction();
-    
-    try {
-      const result = await svcCaptureHold(wallet._id, holdTxnId, amount, session, {
-        idempotencyKey,
-      });
-      
-      await session.commitTransaction();
-      res.json({ success: true, data: result });
-    } catch (error) {
-      await session.abortTransaction();
-      throw error;
-    } finally {
-      await session.endSession();
-    }
+    const outcome = await executeMutation({
+      req,
+      idempotencyKey,
+      work: (wallet, session) =>
+        svcCreditWallet(wallet._id, amount, uuidv4(), session, {
+          idempotencyKey,
+          referenceType: 'MANUAL',
+        }),
+    });
+    if (outcome.replayed) return replayResponse(res, outcome.transaction);
+    return respond(res, outcome.result);
   } catch (error) {
-    logger.error({ err: error, requestId: req.id }, 'Capture hold failed');
-    res.status(500).json({ success: false, error: { code: 500, message: error.message } });
+    return sendError(res, next, error, 'Credit wallet');
   }
 };
 
 /**
- * Get transaction history
+ * POST /api/v1/wallet/transfer
  */
-export const getTransactions = async (req, res) => {
+export const transferWallet = async (req, res, next) => {
+  const { amount, toWalletId, idempotencyKey } = req.body;
+  try {
+    if (!mongoose.isValidObjectId(toWalletId)) {
+      throw new AppError(400, 'Invalid toWalletId');
+    }
+
+    const sourceWallet = await requireWallet(req.user.id);
+    if (String(sourceWallet._id) === String(toWalletId)) {
+      throw new AppError(400, 'Self-transfer not allowed');
+    }
+
+    const existing = await findExistingOrConflict(sourceWallet._id, idempotencyKey);
+    if (existing) return replayResponse(res, existing);
+
+    let result;
+    try {
+      result = await withTransaction(async (session) => {
+        const fromWallet = await requireWallet(req.user.id, session);
+        const toWallet = await Wallet.findById(toWalletId).session(session);
+        if (!toWallet) throw new AppError(404, 'Target wallet not found');
+        return transferBetweenWallets(
+          fromWallet._id,
+          toWallet._id,
+          amount,
+          uuidv4(),
+          session,
+          { idempotencyKey }
+        );
+      });
+    } catch (error) {
+      if (isDuplicateKeyError(error)) {
+        const transaction = await findAfterDuplicate(() =>
+          findExistingTxn(sourceWallet._id, idempotencyKey)
+        );
+        if (transaction) return replayResponse(res, transaction);
+      }
+      throw error;
+    }
+
+    return respond(res, result);
+  } catch (error) {
+    return sendError(res, next, error, 'Transfer wallet');
+  }
+};
+
+/**
+ * POST /api/v1/wallet/hold
+ */
+export const holdWallet = async (req, res, next) => {
+  const { amount, idempotencyKey } = req.body;
+  try {
+    const outcome = await executeMutation({
+      req,
+      idempotencyKey,
+      work: (wallet, session) =>
+        svcHoldWallet(wallet._id, amount, uuidv4(), session, {
+          idempotencyKey,
+          referenceType: 'MANUAL',
+        }),
+    });
+    if (outcome.replayed) return replayResponse(res, outcome.transaction);
+    return respond(res, outcome.result);
+  } catch (error) {
+    return sendError(res, next, error, 'Hold wallet');
+  }
+};
+
+/**
+ * POST /api/v1/wallet/hold/:id/release
+ * The hold id may be supplied either as the `:id` route param or in the body.
+ */
+export const releaseHold = async (req, res, next) => {
+  const { amount, idempotencyKey } = req.body;
+  const holdTxnId = req.params.id || req.body.holdTxnId;
+  try {
+    if (!holdTxnId) throw new AppError(400, 'holdTxnId is required');
+
+    const outcome = await executeMutation({
+      req,
+      idempotencyKey,
+      work: (wallet, session) =>
+        svcReleaseHold(wallet._id, amount, holdTxnId, session, {
+          idempotencyKey,
+          referenceType: 'HOLD',
+          referenceId: holdTxnId,
+        }),
+    });
+    if (outcome.replayed) return replayResponse(res, outcome.transaction);
+    return respond(res, outcome.result);
+  } catch (error) {
+    return sendError(res, next, error, 'Release hold');
+  }
+};
+
+/**
+ * POST /api/v1/wallet/hold/:id/capture
+ */
+export const captureHold = async (req, res, next) => {
+  const { amount, idempotencyKey } = req.body;
+  const holdTxnId = req.params.id || req.body.holdTxnId;
+  try {
+    if (!holdTxnId) throw new AppError(400, 'holdTxnId is required');
+
+    const outcome = await executeMutation({
+      req,
+      idempotencyKey,
+      work: async (wallet, session) => {
+        const result = await svcCaptureHold(wallet._id, holdTxnId, amount, session, {
+          idempotencyKey,
+        });
+        // Normalise the response shape across all mutation endpoints.
+        return { wallet: result.wallet, txn: result.captureTxn, ledgerEntry: result.ledgerEntry };
+      },
+    });
+    if (outcome.replayed) return replayResponse(res, outcome.transaction);
+    return respond(res, outcome.result);
+  } catch (error) {
+    return sendError(res, next, error, 'Capture hold');
+  }
+};
+
+/**
+ * GET /api/v1/wallet/transactions
+ */
+export const getTransactions = async (req, res, next) => {
   try {
     const { cursor, limit = 20 } = req.query;
-    const wallet = await Wallet.findOne({ userId: req.user.id });
-    
-    const query = { walletId: wallet._id };
-    if (cursor) {
-      query._id = { $lt: cursor };
+    const wallet = await requireWallet(req.user.id);
+
+    if (cursor && !mongoose.isValidObjectId(cursor)) {
+      throw new AppError(400, 'Invalid cursor');
     }
-    
+
+    const parsedLimit = Number.parseInt(limit, 10);
+    if (!Number.isInteger(parsedLimit) || parsedLimit < 1 || parsedLimit > 100) {
+      throw new AppError(400, 'limit must be between 1 and 100');
+    }
+
+    const query = { walletId: wallet._id };
+    if (cursor) query._id = { $lt: cursor };
+
     const transactions = await Transaction.find(query)
       .sort({ createdAt: -1 })
-      .limit(parseInt(limit) + 1)
+      .limit(parsedLimit + 1)
       .lean();
-    
-    const hasMore = transactions.length > limit;
+
+    const hasMore = transactions.length > parsedLimit;
     const data = hasMore ? transactions.slice(0, -1) : transactions;
-    
-    res.json({
+
+    return res.json({
       success: true,
       data,
       hasMore,
       nextCursor: hasMore ? data[data.length - 1]._id : null,
     });
   } catch (error) {
-    logger.error({ err: error, requestId: req.id }, 'Get transactions failed');
-    res.status(500).json({ success: false, error: { code: 500, message: 'Internal Server Error' } });
+    return sendError(res, next, error, 'Get transactions');
   }
 };
 
 /**
- * Get transaction by ID
+ * GET /api/v1/wallet/transactions/:id
  */
-export const getTransaction = async (req, res) => {
+export const getTransaction = async (req, res, next) => {
   try {
     const { id } = req.params;
-    const wallet = await Wallet.findOne({ userId: req.user.id });
-    
-    const transaction = await Transaction.findOne({ _id: id, walletId: wallet._id });
-    if (!transaction) {
-      return res.status(404).json({ success: false, error: { code: 404, message: 'Transaction not found' } });
-    }
-    
-    res.json({ success: true, data: transaction });
+    if (!mongoose.isValidObjectId(id)) throw new AppError(400, 'Invalid transaction id');
+
+    const wallet = await requireWallet(req.user.id);
+    const transaction = await Transaction.findOne({ _id: id, walletId: wallet._id }).lean();
+    if (!transaction) throw new AppError(404, 'Transaction not found');
+
+    return respond(res, transaction);
   } catch (error) {
-    logger.error({ err: error, requestId: req.id }, 'Get transaction failed');
-    res.status(500).json({ success: false, error: { code: 500, message: 'Internal Server Error' } });
+    return sendError(res, next, error, 'Get transaction');
   }
 };

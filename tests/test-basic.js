@@ -1,6 +1,6 @@
 import { User, Wallet } from '../src/models/index.js';
-import { connectDB, disconnectDB } from '../src/config/db.js';
-import { razorpay, getSession } from '../src/config/index.js';
+import { connectDB, disconnectDB } from '../src/Config/db.js';
+import { razorpay, getSession } from '../src/Config/index.js';
 import { v4 as uuidv4 } from 'uuid';
 
 async function test() {

@@ -1,8 +1,7 @@
 import { Transaction, Wallet, LedgerEntry } from '../../models/index.js';
-import { getSession } from '../../Config/db.js';
-import { assertTransition, setStatus } from '../../core/state-machine.js';
+import { setStatus } from '../../core/state-machine.js';
 import { v4 as uuidv4 } from 'uuid';
-import { logger } from '../../core/logger.js';
+import mongoose from 'mongoose';
 
 /**
  * Debit wallet
@@ -274,13 +273,9 @@ export const reverseTransaction = async (txnId, session, meta = {}) => {
     throw new Error('Transaction not found');
   }
 
-  const allowedStatuses = ['SUCCESS', 'PARTIALLY_REFUNDED'];
+  const allowedStatuses = ['SUCCESS'];
   if (!allowedStatuses.includes(transaction.status)) {
     throw new Error('Cannot reverse in current state');
-  }
-
-  if (transaction.status === 'REVERSED') {
-    throw new Error('Transaction already reversed');
   }
 
   // Determine reversal type (opposite of original)
@@ -308,18 +303,46 @@ export const reverseTransaction = async (txnId, session, meta = {}) => {
     throw new Error('Wallet not found');
   }
 
-  // Apply reversal to wallet balance
-  const isDebit = ['DEBIT', 'HOLD', 'CAPTURE', 'TOPUP'].includes(transaction.type);
-  const balanceChange = isDebit ? transaction.amount : -transaction.amount;
+  // How the original operation moved the wallet, and therefore how to undo it.
+  // `balanceDelta` is the inverse balance change; `heldDelta` restores the
+  // reserved amount for hold/release pairs so total funds stay consistent.
+  const balanceDeltaMap = {
+    DEBIT: transaction.amount,
+    CREDIT: -transaction.amount,
+    HOLD: transaction.amount,
+    RELEASE: -transaction.amount,
+    CAPTURE: transaction.amount,
+    TOPUP: -transaction.amount,
+    REFUND: -transaction.amount,
+  };
+  const heldDeltaMap = {
+    HOLD: -transaction.amount,
+    RELEASE: transaction.amount,
+  };
 
-  const updatedWallet = await Wallet.findOneAndUpdate(
-    { _id: transaction.walletId, status: 'ACTIVE' },
-    { $inc: { balance: balanceChange, version: 1 } },
-    { new: true, session }
-  );
+  const balanceDelta = balanceDeltaMap[transaction.type] || 0;
+  const heldDelta = heldDeltaMap[transaction.type] || 0;
+
+  const filter = { _id: transaction.walletId, status: 'ACTIVE' };
+  const update = { $inc: { version: 1 } };
+
+  if (balanceDelta !== 0) {
+    update.$inc.balance = balanceDelta;
+    // Never let a reversal push the wallet negative.
+    if (balanceDelta < 0) filter.balance = { $gte: -balanceDelta };
+  }
+  if (heldDelta !== 0) {
+    update.$inc.heldBalance = heldDelta;
+    if (heldDelta < 0) filter.heldBalance = { $gte: -heldDelta };
+  }
+
+  const updatedWallet = await Wallet.findOneAndUpdate(filter, update, {
+    new: true,
+    session,
+  });
 
   if (!updatedWallet) {
-    throw new Error('Wallet not active');
+    throw new Error('Insufficient balance or wallet not active for reversal');
   }
 
   const reversalTxnId = uuidv4();
@@ -338,7 +361,7 @@ export const reverseTransaction = async (txnId, session, meta = {}) => {
   const ledgerEntry = new LedgerEntry({
     txnId: reversalTxnId,
     walletId: transaction.walletId,
-    direction: isDebit ? 'CREDIT' : 'DEBIT',
+    direction: balanceDelta >= 0 ? 'CREDIT' : 'DEBIT',
     amount: transaction.amount,
     balanceAfter: updatedWallet.balance,
   });
@@ -346,7 +369,6 @@ export const reverseTransaction = async (txnId, session, meta = {}) => {
   await setStatus(transaction.txnId, 'REVERSED', session);
   await reversalTxn.save({ session });
   await ledgerEntry.save({ session });
-  await transaction.updateOne({ $set: { status: 'REVERSED' } }, { session });
 
   return { original: transaction, reversal: reversalTxn, wallet: updatedWallet };
 };
@@ -354,8 +376,11 @@ export const reverseTransaction = async (txnId, session, meta = {}) => {
 /**
  * Get transaction by ID
  */
-export const getTransactionById = async (txnId, walletId) => {
-  return Transaction.findOne({ txnId, walletId }).lean();
+export const getTransactionById = async (id, walletId) => {
+  // Accept the Mongo `_id` or the public `txnId` so both API dialects work.
+  const clauses = [{ txnId: String(id) }];
+  if (mongoose.isValidObjectId(id)) clauses.push({ _id: id });
+  return Transaction.findOne({ walletId, $or: clauses }).lean();
 };
 
 /**

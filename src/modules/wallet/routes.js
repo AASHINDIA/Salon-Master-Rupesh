@@ -16,14 +16,11 @@ const transferSchema = amountSchema.keys({
   toWalletId: Joi.string().required(),
 });
 
-const holdReleaseSchema = Joi.object({
-  holdTxnId: Joi.string().required(),
+const holdActionSchema = Joi.object({
+  // `:id` route param is preferred; body fallback kept for backwards compatibility.
+  holdTxnId: Joi.string().optional(),
   amount: Joi.number().integer().positive().required(),
   idempotencyKey: Joi.string().required(),
-});
-
-const captureSchema = holdReleaseSchema.keys({
-  amount: Joi.number().integer().positive().required(),
 });
 
 const listSchema = Joi.object({
@@ -40,7 +37,7 @@ router.post('/debit', authenticate, validateBody(amountSchema), debitWallet);
 router.post('/credit', authenticate, validateBody(amountSchema), creditWallet);
 router.post('/transfer', authenticate, validateBody(transferSchema), transferWallet);
 router.post('/hold', authenticate, validateBody(amountSchema), holdWallet);
-router.post('/hold/:id/release', authenticate, validateBody(holdReleaseSchema), releaseHold);
-router.post('/hold/:id/capture', authenticate, validateBody(captureSchema), captureHold);
+router.post('/hold/:id/release', authenticate, validateBody(holdActionSchema), releaseHold);
+router.post('/hold/:id/capture', authenticate, validateBody(holdActionSchema), captureHold);
 
 export default router;

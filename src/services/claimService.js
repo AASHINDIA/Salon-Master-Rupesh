@@ -22,6 +22,8 @@ import { computeTrustScore } from './trustService.js';
 import { isSuppressed } from './listingCreateService.js';
 import { detectClaimAbuse, flagDuplicateDocument } from './fraudService.js';
 import { notifyClaimStarted, notifyDocsRequired, notifyClaimRejected } from './notificationService.js';
+import { provisionUserWallet } from './walletProvisioning.js';
+import { logger } from '../core/logger.js';
 
 const CLAIM_TTL_DAYS = 14;  // Increased from 7 to 14 days for public access
 const TRANSFER_COOLING_DAYS = 2;
@@ -596,6 +598,20 @@ export const verifyClaim = async ({
     // Persist the activated account before ownership or document review. A
     // later reviewer needs a real user document to grant ownership to.
     await user.save();
+
+    // Provision a wallet for accounts created through the claim flow. Never
+    // block the claim if provisioning fails; it is retried lazily on read.
+    try {
+        await provisionUserWallet({
+            userId: user._id,
+            name: user.name,
+            email: user.email,
+            phone: user.whatsapp_number,
+            applySignupBonus: isNewUser,
+        });
+    } catch (walletError) {
+        logger.error({ err: walletError, userId: user._id }, 'Wallet provisioning failed during claim');
+    }
 
     updated.claimant_id = user._id;
 

@@ -12,7 +12,8 @@
     "test:webhook": "node tests/test-webhook.js",
     "test:basic": "node tests/test-basic.js",
     "lint": "eslint src/",
-    "docs:generate": "node scripts/generate-docs.js"
+    "docs:generate": "node scripts/generate-docs.js",
+    "migrate:wallet-indexes": "node scripts/migrate-wallet-indexes.js"
   },
   "dependencies": {
     "bcryptjs": "^2.4.3",

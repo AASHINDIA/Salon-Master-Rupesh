@@ -31,6 +31,8 @@ import notificationRoutes from './modules/notification/routes.js';
 import walletAdminRoutes from './modules/admin/routes.js';
 import docsRoutes from './docs/routes.js';
 import monitoringRoutes from './monitoring/routes.js';
+import paywallRoutes from './modules/paywall/routes.js';
+import paywallAdminRoutes from './modules/paywall/admin/routes.js';
 
 // ---------------------------
 // Route definitions
@@ -105,7 +107,14 @@ app.post('/api/v1/premium/webhook', express.raw({ type: 'application/json' }), p
 app.post('/api/v1/sallerroute/listing/payment/webhook', express.raw({ type: 'application/json' }), razorpayWebhook);
 
 // Body parsers (after webhooks)
-app.use(express.json({ limit: '10mb' }));
+// Capture the raw body so Razorpay webhook signatures can be verified.
+// `express.json()` is still applied after the dedicated raw webhook routes.
+app.use(express.json({
+  limit: '10mb',
+  verify: (req, res, buf) => {
+    req.rawBody = buf;
+  },
+}));
 app.use(express.urlencoded({ extended: true, limit: '10mb' }));
 
 app.use(cookieParser()); // Parse cookies
@@ -160,6 +169,8 @@ app.use('/api/v1/payment', paymentRoutes);
 app.use('/api/v1/transactions', transactionRoutes);
 app.use('/api/v1/notifications', notificationRoutes);
 app.use('/api/v1/admin', walletAdminRoutes);
+app.use('/api/v1/admin/paywall', paywallAdminRoutes);
+app.use('/api/v1/paywall', paywallRoutes);
 
 // ---------------------------
 // 🏠 Application Routes

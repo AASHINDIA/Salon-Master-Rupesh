@@ -16,6 +16,7 @@ import { verifyGoogleOwnership, verifyGoogleWebOwnership } from '../../Config/OA
 import { sendWhatsAppOtp, verifyWhatsAppOtp } from '../../Utils/whatsapp.js';
 import { getPremiumStatus } from '../../Utils/premium.js';
 import { normalizePhone } from '../../services/jobPostingImport.service.js';
+import { provisionUserWallet } from '../../services/walletProvisioning.js';
 import { loggers } from 'winston';
 
 // Look up a user regardless of how the phone number was formatted
@@ -146,6 +147,30 @@ export const googleAuth = async (req, res) => {
                 await new Candidate({ user_id: user._id, contact_no: user.whatsapp_number }).save();
             }
         }
+        // Step 5: Ensure a wallet exists. Only brand-new accounts receive the
+        // signup bonus; existing users are provisioned with a zero balance so
+        // legacy accounts get a wallet without an unexpected windfall.
+        let walletSummary = null;
+        try {
+            const provisioned = await provisionUserWallet({
+                userId: user._id,
+                name: user.name,
+                email: user.email,
+                phone: user.whatsapp_number,
+                applySignupBonus: isNewUser,
+            });
+            walletSummary = {
+                walletId: provisioned.wallet._id,
+                balance: provisioned.wallet.balance,
+                heldBalance: provisioned.wallet.heldBalance,
+                currency: provisioned.wallet.currency,
+                signupBonusPaise: provisioned.bonusPaise,
+            };
+        } catch (walletError) {
+            // Wallet provisioning must never block login/registration.
+            console.error('Wallet provisioning failed during Google auth:', walletError);
+        }
+
         console.log("Google Auth Success:", {
             userId: user._id,
             name: user.name,
@@ -166,6 +191,7 @@ export const googleAuth = async (req, res) => {
                 isNewUser,
                 accessToken: jwtAccessToken,
                 refreshToken: jwtRefreshToken,
+                wallet: walletSummary,
             },
         });
 
@@ -292,6 +318,30 @@ export const register = async (req, res) => {
             }
         }
 
+        // Provision the wallet as soon as the account exists. The signup bonus
+        // is dynamic (env-configurable, 0–500 INR, default ₹50) and is credited
+        // atomically with the wallet creation. Failures are logged but never
+        // block registration; the wallet can be lazily created later.
+        let walletSummary = null;
+        try {
+            const provisioned = await provisionUserWallet({
+                userId: user._id,
+                name: user.name,
+                email: user.email,
+                phone: user.whatsapp_number,
+                applySignupBonus: true,
+            });
+            walletSummary = {
+                walletId: provisioned.wallet._id,
+                balance: provisioned.wallet.balance,
+                heldBalance: provisioned.wallet.heldBalance,
+                currency: provisioned.wallet.currency,
+                signupBonusPaise: provisioned.bonusPaise,
+            };
+        } catch (walletError) {
+            console.error('Wallet provisioning failed during registration:', walletError);
+        }
+
         return res.status(201).json({
             success: true,
             message: existingUser
@@ -302,6 +352,7 @@ export const register = async (req, res) => {
                 whatsapp_number: user.whatsapp_number,
                 otpSent: true,
                 requiresClaim: Boolean(existingUser),
+                wallet: walletSummary,
             },
         });
 

@@ -1,7 +1,7 @@
-import { PaymentOrder, Transaction, Wallet } from '../src/models/index.js';
-import { connectDB, disconnectDB, getSession } from '../src/config/db.js';
+import { PaymentOrder, Transaction, Wallet, User } from '../src/models/index.js';
+import { connectDB, disconnectDB, getSession } from '../src/Config/db.js';
 import { handleWebhook } from '../src/modules/payment/service.js';
-import { razorpay } from '../src/config/razorpay.js';
+import { razorpay } from '../src/Config/razorpay.js';
 import { v4 as uuidv4 } from 'uuid';
 
 async function testWebhook() {

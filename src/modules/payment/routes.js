@@ -13,11 +13,8 @@ const createOrderSchema = Joi.object({
   referenceId: Joi.string().required(),
 });
 
-const webhookSchema = Joi.object({
-  event_id: Joi.string().required(),
-  type: Joi.string().required(),
-  payload: Joi.any().required(),
-});
+// NOTE: Razorpay webhooks are validated in the service, which accepts both the
+// native event shape and the legacy `{ event_id, type, payload }` shape.
 
 const verifySchema = Joi.object({
   order_id: Joi.string().required(),
@@ -32,7 +29,9 @@ const refundSchema = Joi.object({
 });
 
 router.post('/orders', authenticate, validateBody(createOrderSchema), createPaymentOrder);
-router.post('/webhooks/razorpay', authenticate, validateBody(webhookSchema), handleWebhook);
+// Razorpay calls this endpoint directly, so it cannot present a JWT. The
+// service verifies the `x-razorpay-signature` HMAC over the raw body instead.
+router.post('/webhooks/razorpay', handleWebhook);
 router.post('/verify', authenticate, validateBody(verifySchema), verifyPaymentSignature);
 router.post('/refund', authenticate, validateBody(refundSchema), initiateRefund);
 

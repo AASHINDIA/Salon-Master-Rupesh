@@ -2,7 +2,11 @@ import Candidate from '../../Modal/Candidate/Candidate.js';
 import JobPosting from '../../Modal/JOB/JobPosting.js';
 import JobApplication from '../../Modal/JOB/JobApplication.js';
 import Salon from '../../Modal/Salon/Salon.js';
+import User from '../../Modal/Users/User.js';
 import mongoose from 'mongoose';
+import { maskPhone, maskEmail, maskName as maskNameUtil, maskSocialLinks } from '../../Utils/maskContact.js';
+import { unlock, hasAccess, resolvePrice } from '../../services/paywallService.js';
+import { AppError } from '../../core/errorHandler.js';
 // Apply for Job
 export const applyForJob = async (req, res) => {
     const session = await mongoose.startSession();
@@ -78,15 +82,8 @@ export const applyForJob = async (req, res) => {
 
 // Get Applications for Job (Salon View)
 // Get Job Applications (Salon View)
-const maskNumber = (number) => {
-    if (!number) return "";
-    return number.toString();
-};
-
-export const maskName = (name) => {
-    if (!name) return "";
-    return name;
-};
+const maskNumber = (number) => maskPhone(number);
+const maskName = maskNameUtil;
 
 // ---------------- Salon View ----------------
 export const getJobApplications = async (req, res) => {
@@ -286,5 +283,53 @@ export const scheduleInterview = async (req, res) => {
             message: 'Error scheduling interview',
             error: error.message
         });
+    }
+};
+
+// Unlock Application Contact
+export const unlockApplicationContact = async (req, res) => {
+    try {
+        const salon = await Salon.findOne({ user_id: req.user._id });
+        if (!salon) {
+            return res.status(404).json({ success: false, message: 'Salon not found' });
+        }
+
+        const application = await JobApplication.findOne({
+            _id: req.params.applicationId,
+            job_id: { salon_id: salon._id }
+        });
+
+        if (!application) {
+            return res.status(404).json({ success: false, message: 'Application not found or not authorized' });
+        }
+
+        // Check if already unlocked
+        const alreadyUnlocked = await hasAccess(salon.user_id, 'JOB_APPLICATION_CONTACT', application._id);
+        if (alreadyUnlocked) {
+            return res.status(409).json({
+                success: false,
+                error: { code: 409, message: 'Contact already unlocked' }
+            });
+        }
+
+        const pricePaise = await resolvePrice({ resourceType: 'JOB_APPLICATION_CONTACT', resourceId: application._id });
+
+        // If user has insufficient funds, debit will throw
+        const result = await unlock({ ownerId: salon.user_id, resourceType: 'JOB_APPLICATION_CONTACT', resourceId: application._id });
+
+        // Return success with new unlocked state
+        return res.json({
+            success: true,
+            data: {
+                ...result,
+                is_unlocked: true,
+                unlock_price_paise: pricePaise
+            }
+        });
+    } catch (error) {
+        if (error instanceof AppError) {
+            return res.status(error.statusCode).json({ success: false, error: { code: error.statusCode, message: error.message } });
+        }
+        return res.status(500).json({ success: false, error: { code: 500, message: error.message } });
     }
 };

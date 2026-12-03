@@ -1,4 +1,4 @@
-import { connectDB, disconnectDB } from '../src/config/db.js';
+import { connectDB, disconnectDB } from '../src/Config/db.js';
 
 async function start() {
   try {

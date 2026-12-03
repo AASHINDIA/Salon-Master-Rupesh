@@ -4,9 +4,10 @@ import {
     getJobApplications,
     getMyApplications,
     updateApplicationStatus,
-    scheduleInterview
+    scheduleInterview,
+    unlockApplicationContact
 } from '../../Controller/JOB/jobApplicationController.js';
-import { protect, roleCheck } from '../../Middlewares/authMiddleware/auth.js';
+import { protect } from '../../Middlewares/authMiddleware/auth.js';
 const router = express.Router();
 
 // Candidate-specific routes
@@ -29,5 +30,8 @@ router.patch('/applications/:applicationId/status', updateApplicationStatus);
 
 // Schedule interview
 router.post('/applications/:applicationId/interview', scheduleInterview);
+
+// Unlock application contact (wallet-based)
+router.post('/applications/:applicationId/unlock', unlockApplicationContact);
 
 export default router;

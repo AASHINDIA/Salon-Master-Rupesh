@@ -1,5 +1,5 @@
 import { User, Wallet, Transaction } from '../src/models/index.js';
-import { connectDB, disconnectDB, getSession } from '../src/config/db.js';
+import { connectDB, disconnectDB, getSession } from '../src/Config/db.js';
 import { debitWallet, creditWallet } from '../src/modules/wallet/service.js';
 import { v4 as uuidv4 } from 'uuid';
 

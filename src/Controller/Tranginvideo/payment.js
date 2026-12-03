@@ -6,6 +6,8 @@ import mongoose from "mongoose";
 import Razorpay from "razorpay";
 import crypto from "crypto";
 import dotenv from "dotenv";
+import { unlock, hasAccess, resolvePrice } from "../../services/paywallService.js";
+import { AppError } from "../../core/errorHandler.js";
 
 dotenv.config();
 
@@ -215,4 +217,54 @@ export const razorpayWebhook = async (req, res) => {
     }
 
     res.json({ status: "ok" });
+};
+
+/**
+ * POST /payments/wallet - pay for training video using wallet balance
+ */
+export const walletTrainingPayment = async (req, res) => {
+  try {
+    const { trainingId } = req.body;
+    const userId = req.user._id;
+
+    if (!trainingId) {
+      return res.status(400).json({ success: false, message: "trainingId is required" });
+    }
+
+    // Verify training exists and is not free
+    const video = await TrainingVideo.findById(trainingId);
+    if (!video) {
+      return res.status(404).json({ success: false, message: "Training not found" });
+    }
+
+    if (video.accessType === "free") {
+      return res.status(400).json({ success: false, message: "Free training does not require payment" });
+    }
+
+    // Verify user has not already purchased
+    const alreadyPurchased = await hasAccess(userId, 'TRAINING_VIDEO', trainingId);
+    if (alreadyPurchased) {
+      return res.status(409).json({ success: false, message: "Already purchased/unlocked this training video" });
+    }
+
+    // Resolve price (plan price or video price)
+    const pricePaise = await resolvePrice({ resourceType: 'TRAINING_VIDEO', resourceId: trainingId });
+
+    // Unlock using wallet debit with entitlement creation
+    const result = await unlock({ ownerId: userId, resourceType: 'TRAINING_VIDEO', resourceId: trainingId });
+
+    return res.json({
+      success: true,
+      data: {
+        ...result,
+        is_unlocked: true,
+        unlock_price_paise: pricePaise,
+      },
+    });
+  } catch (error) {
+    if (error instanceof AppError) {
+      return res.status(error.statusCode).json({ success: false, error: { code: error.statusCode, message: error.message } });
+    }
+    return res.status(500).json({ success: false, error: { code: 500, message: error.message } });
+  }
 };

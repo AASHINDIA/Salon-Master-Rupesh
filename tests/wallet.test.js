@@ -1,6 +1,6 @@
 import { User, Wallet, Transaction, LedgerEntry } from '../src/models/index.js';
 import { creditWallet, debitWallet, transferBetweenWallets, holdWallet, releaseHold, captureHold } from '../src/modules/wallet/service.js';
-import { getSession } from '../src/config/db.js';
+import { getSession } from '../src/Config/db.js';
 import { v4 as uuidv4 } from 'uuid';
 
 describe('Wallet Service', () => {

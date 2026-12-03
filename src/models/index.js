@@ -7,3 +7,6 @@ export { WebhookEvent } from './WebhookEvent.js';
 export { Outbox } from './Outbox.js';
 export { NotificationLog } from './NotificationLog.js';
 export { AuditLog } from './AuditLog.js';
+export { PaywallProduct } from './PaywallProduct.js';
+export { Entitlement } from './Entitlement.js';
+export { default as Plan } from '../Modal/Wallet/Plan.js';

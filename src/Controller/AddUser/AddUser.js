@@ -4,6 +4,7 @@ import Salon from "../../Modal/Salon/Salon.js";
 import mongoose from "mongoose";
 import Candidate from "../../Modal/Candidate/Candidate.js";
 import { ensureOwnerMember } from "../../services/ownershipService.js";
+import { provisionUserWallet } from "../../services/walletProvisioning.js";
 export const addUser = async (req, res) => {
     try {
         const { name, email, password, whatsapp_number, domain_type } = req.body;
@@ -58,9 +59,31 @@ export const addUser = async (req, res) => {
 
             await newCandidate.save();
         }
+        // Provision a wallet for admin-created accounts too (same ₹50 default).
+        let walletSummary = null;
+        try {
+            const provisioned = await provisionUserWallet({
+                userId: newUser._id,
+                name: newUser.name,
+                email: newUser.email,
+                phone: newUser.whatsapp_number,
+                applySignupBonus: true,
+            });
+            walletSummary = {
+                walletId: provisioned.wallet._id,
+                balance: provisioned.wallet.balance,
+                heldBalance: provisioned.wallet.heldBalance,
+                currency: provisioned.wallet.currency,
+                signupBonusPaise: provisioned.bonusPaise,
+            };
+        } catch (walletError) {
+            console.error('Wallet provisioning failed while creating user:', walletError);
+        }
+
             res.status(201).json({
                 message: 'User created successfully',
-                user: newUser
+                user: newUser,
+                wallet: walletSummary,
             });
         } catch (error) {
             console.error('Error adding user:', error);

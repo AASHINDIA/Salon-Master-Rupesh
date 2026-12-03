@@ -1,13 +1,59 @@
 import { Wallet, Transaction, LedgerEntry, User } from '../../models/index.js';
-import { getSession } from '../../Config/db.js';
 import { v4 as uuidv4 } from 'uuid';
 import { logger } from '../../core/logger.js';
 import { addToOutbox } from '../../jobs/outbox.js';
+import MainUser from '../../Modal/Users/User.js';
+import mongoose from 'mongoose';
+
+export const TRANSACTION_TYPES = [
+  'TOPUP',
+  'DEBIT',
+  'CREDIT',
+  'TRANSFER',
+  'REFUND',
+  'REVERSAL',
+  'HOLD',
+  'RELEASE',
+  'CAPTURE',
+];
+
+const assertPositiveAmount = (amount) => {
+  if (!Number.isInteger(amount) || amount <= 0) {
+    throw new Error('Invalid amount');
+  }
+};
+
+const assertIdempotencyKey = (idempotencyKey) => {
+  if (!idempotencyKey) {
+    throw new Error('idempotencyKey is required');
+  }
+};
+
+/**
+ * Resolve the transaction type for a money movement.
+ *
+ * `debitWallet`/`creditWallet` keep their canonical direction (DEBIT/CREDIT)
+ * unless the caller explicitly asks for a different type (e.g. TOPUP, REFUND,
+ * REVERSAL). Only the documented enum is accepted so a typo cannot create
+ * unqueryable transactions.
+ */
+const resolveTransactionType = (requested, fallback) => {
+  if (requested === undefined || requested === null || requested === '') {
+    return fallback;
+  }
+  const normalized = String(requested).toUpperCase();
+  if (!TRANSACTION_TYPES.includes(normalized)) {
+    throw new Error(`Invalid transaction type: ${requested}`);
+  }
+  return normalized;
+};
 
 /**
  * Credit wallet atomically
  */
 export const creditWallet = async (walletId, amount, txnId, session, meta = {}) => {
+  assertPositiveAmount(amount);
+  assertIdempotencyKey(meta.idempotencyKey);
   // Credit: add to balance (no conditional check needed for credit)
   const wallet = await Wallet.findOneAndUpdate(
     { _id: walletId, status: 'ACTIVE' },
@@ -23,7 +69,7 @@ export const creditWallet = async (walletId, amount, txnId, session, meta = {}) 
   const txn = new Transaction({
     txnId: uuidv4(),
     walletId,
-    type: 'CREDIT',
+    type: resolveTransactionType(meta.type, 'CREDIT'),
     amount,
     status: 'SUCCESS',
     idempotencyKey: meta.idempotencyKey,
@@ -31,6 +77,7 @@ export const creditWallet = async (walletId, amount, txnId, session, meta = {}) 
     referenceId: meta.referenceId,
     ...(meta.reversalOf && { reversalOf: meta.reversalOf }),
     ...(meta.failureReason && { failureReason: meta.failureReason }),
+    ...(meta.meta && { meta: meta.meta }),
   });
 
   // Insert ledger entry (CREDIT)
@@ -55,6 +102,8 @@ export const creditWallet = async (walletId, amount, txnId, session, meta = {}) 
  * Debit wallet atomically
  */
 export const debitWallet = async (walletId, amount, txnId, session, meta = {}) => {
+  assertPositiveAmount(amount);
+  assertIdempotencyKey(meta.idempotencyKey);
   // Conditional update: only deduct if balance >= amount and wallet is ACTIVE
   const wallet = await Wallet.findOneAndUpdate(
     { _id: walletId, balance: { $gte: amount }, status: 'ACTIVE' },
@@ -63,19 +112,23 @@ export const debitWallet = async (walletId, amount, txnId, session, meta = {}) =
   );
 
   if (!wallet) {
-    throw new Error('Insufficient funds or wallet not active');
+    const existing = await Wallet.findById(walletId).session(session).lean();
+    if (!existing) throw new Error('Wallet not found');
+    if (existing.status !== 'ACTIVE') throw new Error('Wallet not found or not active');
+    throw new Error('Insufficient funds');
   }
 
   const txn = new Transaction({
     txnId: uuidv4(),
     walletId,
-    type: 'DEBIT',
+    type: resolveTransactionType(meta.type, 'DEBIT'),
     amount,
     status: 'SUCCESS',
     idempotencyKey: meta.idempotencyKey,
     referenceType: meta.referenceType,
     referenceId: meta.referenceId,
     ...(meta.reversalOf && { reversalOf: meta.reversalOf }),
+    ...(meta.meta && { meta: meta.meta }),
   });
 
   const ledgerEntry = new LedgerEntry({
@@ -99,6 +152,8 @@ export const debitWallet = async (walletId, amount, txnId, session, meta = {}) =
  * Hold amount in wallet (moves balance to heldBalance)
  */
 export const holdWallet = async (walletId, amount, txnId, session, meta = {}) => {
+  assertPositiveAmount(amount);
+  assertIdempotencyKey(meta.idempotencyKey);
   const wallet = await Wallet.findOneAndUpdate(
     { _id: walletId, balance: { $gte: amount }, status: 'ACTIVE' },
     { $inc: { balance: -amount, heldBalance: amount, version: 1 } },
@@ -106,7 +161,10 @@ export const holdWallet = async (walletId, amount, txnId, session, meta = {}) =>
   );
 
   if (!wallet) {
-    throw new Error('Insufficient funds or wallet not active');
+    const existing = await Wallet.findById(walletId).session(session).lean();
+    if (!existing) throw new Error('Wallet not found');
+    if (existing.status !== 'ACTIVE') throw new Error('Wallet not found or not active');
+    throw new Error('Insufficient funds');
   }
 
   const txn = new Transaction({
@@ -139,9 +197,61 @@ export const holdWallet = async (walletId, amount, txnId, session, meta = {}) =>
 };
 
 /**
+ * Resolve a hold transaction by `_id` or `txnId`, scoped to the wallet.
+ */
+const resolveHoldTxn = async (walletId, holdRef, session) => {
+  if (!holdRef) throw new Error('Invalid hold transaction id');
+
+  // `holdRef` may be either the Mongo `_id` (ObjectId) or the public `txnId`
+  // (a UUID). Only add the `_id` clause when it is a valid ObjectId so a UUID
+  // does not trigger a cast error.
+  const clauses = [{ txnId: String(holdRef) }];
+  if (mongoose.isValidObjectId(holdRef)) clauses.push({ _id: holdRef });
+
+  const holdTxn = await Transaction.findOne({
+    walletId,
+    type: 'HOLD',
+    status: 'SUCCESS',
+    $or: clauses,
+  }).session(session);
+
+  if (!holdTxn) throw new Error('Hold transaction not found');
+  return holdTxn;
+};
+
+/**
+ * Calculate how much of a hold has already been released or captured.
+ * Prevents over-releasing / double-capturing the same hold.
+ */
+const getHoldUsage = async (holdTxn, session) => {
+  const references = [holdTxn.txnId, holdTxn._id.toString()];
+  const entries = await Transaction.find({
+    walletId: holdTxn.walletId,
+    referenceType: 'HOLD',
+    referenceId: { $in: references },
+    type: { $in: ['RELEASE', 'CAPTURE'] },
+    status: 'SUCCESS',
+  })
+    .select('amount')
+    .session(session)
+    .lean();
+
+  const used = entries.reduce((sum, entry) => sum + entry.amount, 0);
+  return { used, remaining: holdTxn.amount - used };
+};
+
+/**
  * Release hold (returns balance from heldBalance to balance)
  */
 export const releaseHold = async (walletId, amount, holdTxnId, session, meta = {}) => {
+  assertPositiveAmount(amount);
+  assertIdempotencyKey(meta.idempotencyKey);
+
+  const holdTxn = await resolveHoldTxn(walletId, holdTxnId, session);
+  const { remaining } = await getHoldUsage(holdTxn, session);
+  if (remaining <= 0) throw new Error('Hold amount already fully used');
+  if (amount > remaining) throw new Error('Hold amount exceeded');
+
   const wallet = await Wallet.findOneAndUpdate(
     { _id: walletId, heldBalance: { $gte: amount }, status: 'ACTIVE' },
     { $inc: { balance: amount, heldBalance: -amount, version: 1 } },
@@ -149,7 +259,10 @@ export const releaseHold = async (walletId, amount, holdTxnId, session, meta = {
   );
 
   if (!wallet) {
-    throw new Error('Insufficient held balance or wallet not active');
+    const existing = await Wallet.findById(walletId).session(session).lean();
+    if (!existing) throw new Error('Wallet not found');
+    if (existing.status !== 'ACTIVE') throw new Error('Wallet not found or not active');
+    throw new Error('Insufficient held balance');
   }
 
   const txn = new Transaction({
@@ -160,7 +273,7 @@ export const releaseHold = async (walletId, amount, holdTxnId, session, meta = {
     status: 'SUCCESS',
     idempotencyKey: meta.idempotencyKey,
     referenceType: meta.referenceType || 'HOLD',
-    referenceId: holdTxnId,
+    referenceId: holdTxn.txnId,
     ...(meta.reversalOf && { reversalOf: meta.reversalOf }),
   });
 
@@ -185,17 +298,14 @@ export const releaseHold = async (walletId, amount, holdTxnId, session, meta = {
  * Capture a hold (finalizes as debit)
  */
 export const captureHold = async (walletId, holdTxnId, captureAmount, session, meta = {}) => {
-  // Find the hold transaction
-  const holdTxn = await Transaction.findOne({
-    walletId,
-    type: 'HOLD',
-    _id: holdTxnId,
-    status: 'SUCCESS',
-  }).session(session);
+  assertPositiveAmount(captureAmount);
+  assertIdempotencyKey(meta.idempotencyKey);
 
-  if (!holdTxn) {
-    throw new Error('Hold transaction not found');
-  }
+  // Resolve and validate the hold before moving any money.
+  const holdTxn = await resolveHoldTxn(walletId, holdTxnId, session);
+  const { remaining } = await getHoldUsage(holdTxn, session);
+  if (remaining <= 0) throw new Error('Hold amount already fully used');
+  if (captureAmount > remaining) throw new Error('Hold amount exceeded');
 
   // Debit from held balance (move from held to captured)
   const wallet = await Wallet.findOneAndUpdate(
@@ -205,7 +315,10 @@ export const captureHold = async (walletId, holdTxnId, captureAmount, session, m
   );
 
   if (!wallet) {
-    throw new Error('Insufficient held balance or wallet not active');
+    const existing = await Wallet.findById(walletId).session(session).lean();
+    if (!existing) throw new Error('Wallet not found');
+    if (existing.status !== 'ACTIVE') throw new Error('Wallet not found or not active');
+    throw new Error('Insufficient held balance');
   }
 
   const captureTxnId = uuidv4();
@@ -244,23 +357,32 @@ export const captureHold = async (walletId, holdTxnId, captureAmount, session, m
 export const transferBetweenWallets = async (
   fromWalletId, toWalletId, amount, txnId, session, meta = {}
 ) => {
-  // Block self-transfer
-  if (fromWalletId.equals(toWalletId)) {
+  assertPositiveAmount(amount);
+  assertIdempotencyKey(meta.idempotencyKey);
+
+  // Block self-transfer (support both ObjectId and string identifiers).
+  if (String(fromWalletId) === String(toWalletId)) {
     throw new Error('Self-transfer not allowed');
   }
 
-  // Lock wallets in sorted order to avoid deadlocks
-  const sortedIds = [fromWalletId, toWalletId].sort((a, b) => a.toString().localeCompare(b.toString()));
-  const walletFrom = await Wallet.findOne({ _id: sortedIds[0], status: 'ACTIVE' }).session(session);
-  const walletTo = await Wallet.findOne({ _id: sortedIds[1], status: 'ACTIVE' }).session(session);
+  // Verify both wallets are active. The actual balance check happens
+  // atomically inside debitWallet's conditional update, so there is no
+  // read-then-write race here. `withTransaction` retries any transient write
+  // conflict between the two wallet updates.
+  //
+  // NOTE: session-bound operations must be sequential. A ClientSession cannot
+  // run concurrent commands, so `Promise.all` would corrupt the transaction.
+  const walletFrom = await Wallet.findOne({
+    _id: fromWalletId,
+    status: 'ACTIVE',
+  }).session(session);
+  const walletTo = await Wallet.findOne({
+    _id: toWalletId,
+    status: 'ACTIVE',
+  }).session(session);
 
   if (!walletFrom || !walletTo) {
     throw new Error('One or both wallets not found or not active');
-  }
-
-  // Check sufficient funds
-  if (walletFrom.balance < amount) {
-    throw new Error('Insufficient funds');
   }
 
   // Debit from source
@@ -277,16 +399,8 @@ export const transferBetweenWallets = async (
     referenceId: fromWalletId.toString(),
   });
 
-  // Update debit transaction with transfer reference
-  debitResult.txn.referenceId = toWalletId.toString();
-  await debitResult.txn.save({ session });
-
-  // Update credit transaction with transfer reference
-  creditResult.txn.referenceId = fromWalletId.toString();
-  await creditResult.txn.save({ session });
-
-  return { 
-    fromWallet: debitResult.wallet, 
+  return {
+    fromWallet: debitResult.wallet,
     toWallet: creditResult.wallet,
     debitTxn: debitResult.txn,
     creditTxn: creditResult.txn,
@@ -299,16 +413,36 @@ export const transferBetweenWallets = async (
 const addOutboxNotification = async (txn, wallet, session, meta) => {
   const eventType = mapTxnTypeToEvent(txn.type);
   
-  // Get user for email/phone
-  const user = await User.findById(wallet.userId).session(session);
+  // Wallet accounts are keyed by the main application user id, so a matching
+  // row may not exist in the legacy `wallet_users` collection. Fall back to
+  // the main app User document for name/email/phone.
+  let user = await User.findById(wallet.userId).session(session);
+  if (!user) {
+    const appUser = await MainUser.findById(wallet.userId)
+      .select('name email whatsapp_number')
+      .session(session)
+      .lean();
+    if (appUser) {
+      user = {
+        name: appUser.name,
+        email: appUser.email,
+        phone: appUser.whatsapp_number,
+        whatsappOptIn: Boolean(appUser.whatsapp_number),
+      };
+    }
+  }
+
   if (!user) {
     logger.warn({ walletId: wallet._id }, 'User not found for notification');
     return;
   }
-  
-  const channels = ['EMAIL'];
-  if (user.whatsappOptIn) {
-    channels.push('WHATSAPP');
+
+  const channels = [];
+  if (user.email) channels.push('EMAIL');
+  if (user.whatsappOptIn && user.phone) channels.push('WHATSAPP');
+  if (channels.length === 0) {
+    logger.info({ walletId: wallet._id }, 'No notification channels available for user');
+    return;
   }
   
   // Build notification payload

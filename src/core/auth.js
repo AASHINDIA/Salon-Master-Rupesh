@@ -32,7 +32,12 @@ export const authenticate = (req, res, next) => {
 };
 
 export const authorizeRole = (roles) => (req, res, next) => {
-  if (!req.user || !roles.includes(req.user.role)) {
+  const rawRole = String(req.user?.role || req.user?.domain_type || '').toLowerCase();
+  // `superadmin` is a superset of `admin` for wallet operations.
+  const normalizedRole = rawRole === 'superadmin' ? 'admin' : rawRole;
+  const allowed = roles.map((role) => String(role).toLowerCase());
+
+  if (!req.user || !allowed.includes(normalizedRole)) {
     logger.warn({ user: req.user, requestId: req.id }, 'Authorization failed');
     return res.status(403).json({ success: false, error: { code: 403, message: 'Forbidden' } });
   }
