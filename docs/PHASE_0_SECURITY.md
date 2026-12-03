@@ -116,7 +116,7 @@ The service adds per-phone and per-IP send counters on top of the route limit.
 ## Rollout notes
 
 1. Set `OTP_SECRET` to a stable random value. Rotating it invalidates in-flight OTPs only.
-2. Set `JWT_EXPIRES_IN` and `JWT_REFRESH_EXPIRES_IN`.
+2
 3. Deploy during a quiet window because all sessions expire.
 4. No migration is required for Phase 0.
 
