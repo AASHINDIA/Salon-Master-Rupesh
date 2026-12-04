@@ -339,92 +339,109 @@ export async function executeBatch(batchId) {
   batch.status = 'PROCESSING';
   await batch.save();
 
-  const rows = await ImportRow.find({
-    batch_id: batchId,
-    status: { $in: ['VALID', 'FLAGGED'] },
-  }).sort({ row_number: 1 });
+  try {
+    const rows = await ImportRow.find({
+      batch_id: batchId,
+      status: { $in: ['VALID', 'FLAGGED'] },
+    }).sort({ row_number: 1 });
 
-  let createdCount = 0;
-  const chunkSize = 500;
-  let lastProcessed = batch.last_processed_row;
+    let createdCount = 0;
+    const chunkSize = 500;
+    let lastProcessed = batch.last_processed_row;
 
-  for (let i = 0; i < rows.length; i += chunkSize) {
-    const chunk = rows.slice(i, i + chunkSize);
-
-    for (const row of chunk) {
-      try {
-        if (row.status === 'FLAGGED' && !batch.allow_no_phone) {
-          row.status = 'SKIPPED';
-          await row.save();
-          continue;
-        }
-
-        const normalized = row.normalized;
-        const slug = await generateUniqueSlug(normalized.name, normalized.city);
-
-        const salon = new Salon({
-          salon_name: normalized.name,
-          slug,
-          unique_name: slug,
-          contact_number: normalized.phone,
-          whatsapp_number: normalized.phone,
-          phone: normalized.phone,
-          phone_type: normalized.phoneType,
-          phone_source: mapSourceToPhoneSource(batch.source_type),
-          phone_updated_at: new Date(),
-          category: normalized.category,
-          address: {
-            city: normalized.city,
-            state: normalized.state,
-            pincode: normalized.pincode,
-            address_line: normalized.address,
-          },
-          lat: normalized.lat,
-          lng: normalized.lng,
-          image_path: normalized.imagePath,
-          claim_status: 'UNCLAIMED',
-          listing_status: batch.publish_mode === 'PUBLISH' ? 'PUBLISHED' : 'DRAFT',
-          source_type: batch.source_type,
-          source_note: batch.source_note,
-          import_batch_id: batchId,
-          external_ref: normalized.externalRef || undefined,
-          alt_phone: normalized.altPhone,
-          data_quality_score: calculateQuality(normalized),
-          geocode_status: normalized.lat && normalized.lng ? 'SUCCESS' : 'PENDING',
-          user_id: batch.created_by,
-          is_deleted: false,
-        });
-
-        await salon.save();
-
-        row.status = 'CREATED';
-        row.created_business_id = salon._id;
-        await row.save();
-
-        createdCount++;
-      } catch (err) {
-        console.error(`Error creating row ${row.row_number}:`, err);
-        row.status = 'INVALID';
-        row.error_codes = [...(row.error_codes || []), 'CREATE_FAILED'];
-        await row.save();
+    for (let i = 0; i < rows.length; i += chunkSize) {
+      // Check if batch was cancelled while processing
+      const currentBatch = await ImportBatch.findById(batchId);
+      if (currentBatch?.status === 'CANCELLED') {
+        throw new Error('BATCH_CANCELLED');
       }
+
+      const chunk = rows.slice(i, i + chunkSize);
+
+      for (const row of chunk) {
+        try {
+          if (row.status === 'FLAGGED' && !batch.allow_no_phone) {
+            row.status = 'SKIPPED';
+            await row.save();
+            continue;
+          }
+
+          const normalized = row.normalized;
+          const slug = await generateUniqueSlug(normalized.name, normalized.city);
+
+          const salon = new Salon({
+            salon_name: normalized.name,
+            slug,
+            unique_name: slug,
+            contact_number: normalized.phone,
+            whatsapp_number: normalized.phone,
+            phone: normalized.phone,
+            phone_type: normalized.phoneType,
+            phone_source: mapSourceToPhoneSource(batch.source_type),
+            phone_updated_at: new Date(),
+            category: normalized.category,
+            address: {
+              city: normalized.city,
+              state: normalized.state,
+              pincode: normalized.pincode,
+              address_line: normalized.address,
+            },
+            lat: normalized.lat,
+            lng: normalized.lng,
+            image_path: normalized.imagePath,
+            claim_status: 'UNCLAIMED',
+            listing_status: batch.publish_mode === 'PUBLISH' ? 'PUBLISHED' : 'DRAFT',
+            source_type: batch.source_type,
+            source_note: batch.source_note,
+            import_batch_id: batchId,
+            external_ref: normalized.externalRef || undefined,
+            alt_phone: normalized.altPhone,
+            data_quality_score: calculateQuality(normalized),
+            geocode_status: normalized.lat && normalized.lng ? 'SUCCESS' : 'PENDING',
+            user_id: batch.created_by,
+            is_deleted: false,
+          });
+
+          await salon.save();
+
+          row.status = 'CREATED';
+          row.created_business_id = salon._id;
+          await row.save();
+
+          createdCount++;
+        } catch (err) {
+          console.error(`Error creating row ${row.row_number}:`, err);
+          row.status = 'INVALID';
+          row.error_codes = [...(row.error_codes || []), 'CREATE_FAILED'];
+          await row.save();
+        }
+      }
+
+      lastProcessed = chunk[chunk.length - 1].row_number;
+      batch.last_processed_row = lastProcessed;
+      await batch.save();
     }
 
-    lastProcessed = chunk[chunk.length - 1].row_number;
-    batch.last_processed_row = lastProcessed;
+    batch.status = 'COMPLETED';
+    batch.created_rows = createdCount;
     await batch.save();
+
+    return {
+      batch,
+      summary: {
+        created: createdCount,
+        total: batch.total_rows,
+        valid: batch.valid_rows,
+      },
+    };
+  } catch (error) {
+    // Fatal error - mark batch as FAILED
+    console.error(`Batch ${batchId} execution failed:`, error);
+    batch.status = 'FAILED';
+    await batch.save();
+    throw error;
   }
-
-  batch.status = 'COMPLETED';
-  batch.created_rows = createdCount;
-  await batch.save();
-
-  return {
-    batch,
-    summary: {
-      created: createdCount,
-      total: batch.total_rows,
-      valid: batch.valid_rows,
+}
       duplicate: batch.duplicate_rows,
       invalid: batch.invalid_rows,
       flagged: batch.flagged_rows,
@@ -473,7 +490,8 @@ export async function rollbackBatch(batchId) {
 }
 
 /**
- * Cancel a batch before processing
+ * Cancel a batch (including stuck PROCESSING batches)
+ * Cleans up any partially created listings
  */
 export async function cancelBatch(batchId) {
   const batch = await ImportBatch.findByIdAndUpdate(
@@ -484,6 +502,20 @@ export async function cancelBatch(batchId) {
 
   if (!batch) throw new Error('BATCH_NOT_FOUND');
 
+  // Clean up any salons that were already created during processing
+  const createdRows = await ImportRow.find({
+    batch_id: batchId,
+    status: 'CREATED',
+    created_business_id: { $exists: true, $ne: null },
+  }).select('created_business_id');
+
+  for (const row of createdRows) {
+    if (row.created_business_id) {
+      await Salon.findByIdAndDelete(row.created_business_id);
+    }
+  }
+
+  // Delete all import rows
   await ImportRow.deleteMany({ batch_id: batchId });
 
   return batch;

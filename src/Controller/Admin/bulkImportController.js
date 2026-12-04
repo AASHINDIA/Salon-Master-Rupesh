@@ -285,7 +285,7 @@ export const approveBatchEndpoint = async (req, res) => {
 
 /**
  * POST /api/v1/admin/import/batches/:id/cancel
- * Cancel batch before processing
+ * Cancel batch (including stuck PROCESSING batches)
  */
 export const cancelBatchEndpoint = async (req, res) => {
   try {
@@ -294,7 +294,8 @@ export const cancelBatchEndpoint = async (req, res) => {
     if (!batch) {
       return res.status(404).json({ success: false, message: 'Batch not found' });
     }
-    if (['PROCESSING', 'COMPLETED', 'ROLLED_BACK'].includes(batch.status)) {
+    // Allow cancelling PROCESSING batches (they may be stuck)
+    if (['COMPLETED', 'ROLLED_BACK'].includes(batch.status)) {
       return res.status(400).json({
         success: false,
         message: 'Cannot cancel batch in current state',
