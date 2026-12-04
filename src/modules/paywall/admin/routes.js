@@ -1,10 +1,12 @@
 import express from 'express';
 import { PaywallProduct, Entitlement } from '../../../models/index.js';
 import { AppError } from '../../../core/errorHandler.js';
+import { authenticate, authorizeRole } from '../../../core/auth.js';
 
 const router = express.Router();
 
-// All admin routes require authentication and admin role check (you can add role middleware later)
+// All admin routes require a valid admin/superadmin token.
+router.use(authenticate, authorizeRole(['ADMIN']));
 router.get('/products', async (req, res) => {
   try {
     const { search, is_active } = req.query;

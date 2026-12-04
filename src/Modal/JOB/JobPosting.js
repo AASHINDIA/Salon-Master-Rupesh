@@ -125,6 +125,21 @@ const jobPostingSchema = new mongoose.Schema({
     interview_details: {
         type: String,
         maxlength: 200
+    },
+    // Paid promotion. A job is shown above organic listings until
+    // `featured_until` passes; `featured_price_paise` optionally overrides the
+    // catalogue price for this specific job.
+    is_featured: {
+        type: Boolean,
+        default: false
+    },
+    featured_until: {
+        type: Date,
+        default: null
+    },
+    featured_price_paise: {
+        type: Number,
+        default: null
     }
 }, {
     timestamps: true
@@ -136,6 +151,7 @@ jobPostingSchema.index({ job_title: 1 });
 jobPostingSchema.index({ gender_preference: 1 });
 jobPostingSchema.index({ location: 1 });
 jobPostingSchema.index({ is_active: 1 });
+jobPostingSchema.index({ is_featured: 1, featured_until: 1 });
 
 const JobPosting = mongoose.model('JobPosting', jobPostingSchema);
 

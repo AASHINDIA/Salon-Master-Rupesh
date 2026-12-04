@@ -7,6 +7,7 @@ import * as videoService from './trainingVideo.service.js'
 import VideoLike from "../../Modal/videoLike.js";
 import { getPremiumStatus } from "../../Utils/premium.js";
 import { uploadToCloudinary } from "../../Utils/imageUpload.js";
+import { hasAccess } from "../../services/paywallService.js";
 import multer from 'multer';
 
 export const calculateTrendingScore = (video) => {
@@ -154,6 +155,10 @@ export const checkUserPurchase = async (userId, videoId) => {
     try {
         if (!userId) return false;
 
+        // Wallet/paid unlock entitlement (created by the paywall).
+        const entitlement = await hasAccess(userId, 'TRAINING_VIDEO', videoId);
+        if (entitlement) return true;
+
         const purchase = await TrainingPurchase.findOne({
             user: userId,
             training: videoId,
@@ -217,6 +222,17 @@ export const resolveVideoAccess = async (userId, video, userDomain = null) => {
             source: "premium",
             requiresPurchase: false,
             accessExpiresAt: null,
+        };
+    }
+
+    // Wallet / paywall entitlement (single source of truth for paid unlocks).
+    const entitlement = await hasAccess(userId, 'TRAINING_VIDEO', video._id);
+    if (entitlement) {
+        return {
+            hasAccess: true,
+            source: "purchase",
+            requiresPurchase: false,
+            accessExpiresAt: entitlement.expires_at || null,
         };
     }
 

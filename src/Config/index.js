@@ -46,7 +46,9 @@ export const config = {
     // (PaywallProduct) provides a price.
     jobContactRupees: readRupees(process.env.PAYWALL_JOB_CONTACT_RUPEES, 20, 0, 5000),
     leadContactRupees: readRupees(process.env.PAYWALL_LEAD_CONTACT_RUPEES, 20, 0, 5000),
+    employeeLeadContactRupees: readRupees(process.env.PAYWALL_EMPLOYEE_LEAD_CONTACT_RUPEES, 20, 0, 5000),
     featuredJobRupees: readRupees(process.env.PAYWALL_FEATURED_JOB_RUPEES, 199, 0, 50000),
+    trainingVideoRupees: readRupees(process.env.PAYWALL_TRAINING_VIDEO_RUPEES, 299, 0, 50000),
     featuredJobDays: 30,
   },
   email: {

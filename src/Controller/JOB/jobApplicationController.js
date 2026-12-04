@@ -2,11 +2,9 @@ import Candidate from '../../Modal/Candidate/Candidate.js';
 import JobPosting from '../../Modal/JOB/JobPosting.js';
 import JobApplication from '../../Modal/JOB/JobApplication.js';
 import Salon from '../../Modal/Salon/Salon.js';
-import User from '../../Modal/Users/User.js';
 import mongoose from 'mongoose';
 import { maskPhone, maskEmail, maskName as maskNameUtil, maskSocialLinks } from '../../Utils/maskContact.js';
 import { unlock, hasAccess, resolvePrice } from '../../services/paywallService.js';
-import { AppError } from '../../core/errorHandler.js';
 // Apply for Job
 export const applyForJob = async (req, res) => {
     const session = await mongoose.startSession();
@@ -105,10 +103,11 @@ export const getJobApplications = async (req, res) => {
         const query = { job_id: job._id };
         if (status) query.status = status;
 
-        let applications = await JobApplication.find(query)
+        const rawApplications = await JobApplication.find(query)
             .populate({
                 path: "candidate_id",
-                select: "name contact_no gender skills experience",
+                select: "name contact_no gender skills experience portfolio_links user_id",
+                populate: { path: "user_id", select: "email" },
             })
             .populate({
                 path: "job_id",
@@ -116,25 +115,51 @@ export const getJobApplications = async (req, res) => {
             })
             .sort({ skill_match_score: -1, application_date: -1 });
 
-        // Mask data unless Hired
-        applications = applications.map((app) => {
-            const candidate = app.candidate_id;
-            const isHired = app.status === "Hired";
-
-            return {
-                _id: app._id,
-                candidate_name: isHired ? candidate?.name : maskName(candidate?.name),
-                whatsapp_number: isHired ? candidate?.contact_no : maskNumber(candidate?.contact_no),
-                gender: candidate?.gender || "",
-                skills: candidate?.skills || [],
-                experience: candidate?.experience || 0,
-                job_title: app.job_id?.job_title || "",
-                location: app.job_id?.location || "",
-                status: app.status,
-                application_date: app.application_date,
-                skill_match_score: app.skill_match_score,
-            };
+        // Price is the same for every application of this type (the catalogue
+        // and env default are global), so resolve it once instead of per row.
+        const defaultUnlockPricePaise = await resolvePrice({
+            resourceType: 'JOB_APPLICATION_CONTACT',
         });
+
+        // Mask contact details unless the applicant is Hired or the salon has
+        // paid to unlock this application. Phone + email + social links are
+        // revealed together by a single entitlement.
+        const applications = await Promise.all(
+            rawApplications.map(async (app) => {
+                const candidate = app.candidate_id;
+                const isHired = app.status === "Hired";
+
+                const entitlement = isHired
+                    ? null
+                    : await hasAccess(salon.user_id, 'JOB_APPLICATION_CONTACT', app._id);
+                const reveal = isHired || Boolean(entitlement);
+
+                const email = candidate?.user_id?.email || "";
+
+                const portfolioLinks = Array.isArray(candidate?.portfolio_links)
+                    ? candidate.portfolio_links
+                    : [];
+
+                return {
+                    _id: app._id,
+                    candidate_name: reveal ? (candidate?.name || "") : maskName(candidate?.name),
+                    whatsapp_number: reveal ? (candidate?.contact_no || "") : maskNumber(candidate?.contact_no),
+                    email: reveal ? email : maskEmail(email),
+                    social_links: reveal ? portfolioLinks : maskSocialLinks(portfolioLinks),
+                    gender: candidate?.gender || "",
+                    skills: candidate?.skills || [],
+                    experience: candidate?.experience || 0,
+                    job_title: app.job_id?.job_title || "",
+                    location: app.job_id?.location || "",
+                    status: app.status,
+                    application_date: app.application_date,
+                    skill_match_score: app.skill_match_score,
+                    is_unlocked: reveal,
+                    unlocked_via: isHired ? 'HIRED' : (entitlement?.granted_via || null),
+                    unlock_price_paise: reveal ? 0 : defaultUnlockPricePaise,
+                };
+            })
+        );
 
         res.status(200).json({
             success: true,
@@ -217,10 +242,12 @@ export const updateApplicationStatus = async (req, res) => {
             return res.status(404).json({ success: false, message: 'Salon not found' });
         }
 
+        const salonJobIds = await JobPosting.find({ salon_id: salon._id }).distinct('_id');
+
         const application = await JobApplication.findOneAndUpdate(
             {
                 _id: req.params.applicationId,
-                job_id: { salon_id: salon._id }
+                job_id: { $in: salonJobIds }
             },
             { status: req.body.status },
             { new: true }
@@ -230,6 +257,22 @@ export const updateApplicationStatus = async (req, res) => {
 
         if (!application) {
             return res.status(404).json({ success: false, message: 'Application not found or not authorized' });
+        }
+
+        // Hiring a candidate unlocks their contact details for free.
+        if (req.body.status === 'Hired') {
+            try {
+                await unlock({
+                    ownerId: salon.user_id,
+                    resourceType: 'JOB_APPLICATION_CONTACT',
+                    resourceId: application._id,
+                    grantedVia: 'HIRED',
+                    pricePaise: 0,
+                    meta: { applicationId: String(application._id), jobId: String(application.job_id?._id || application.job_id) },
+                });
+            } catch (error) {
+                console.error('Hired auto-unlock failed:', error.message);
+            }
         }
 
         res.status(200).json({ success: true, data: application });
@@ -250,10 +293,12 @@ export const scheduleInterview = async (req, res) => {
             return res.status(404).json({ success: false, message: 'Salon not found' });
         }
 
+        const salonJobIds = await JobPosting.find({ salon_id: salon._id }).distinct('_id');
+
         const application = await JobApplication.findOneAndUpdate(
             {
                 _id: req.params.applicationId,
-                job_id: { salon_id: salon._id }
+                job_id: { $in: salonJobIds }
             },
             {
                 status: 'Interview Scheduled',
@@ -294,16 +339,18 @@ export const unlockApplicationContact = async (req, res) => {
             return res.status(404).json({ success: false, message: 'Salon not found' });
         }
 
+        const salonJobIds = await JobPosting.find({ salon_id: salon._id }).distinct('_id');
+
         const application = await JobApplication.findOne({
             _id: req.params.applicationId,
-            job_id: { salon_id: salon._id }
+            job_id: { $in: salonJobIds }
         });
 
         if (!application) {
             return res.status(404).json({ success: false, message: 'Application not found or not authorized' });
         }
 
-        // Check if already unlocked
+        // Already unlocked? Return 409 without charging again.
         const alreadyUnlocked = await hasAccess(salon.user_id, 'JOB_APPLICATION_CONTACT', application._id);
         if (alreadyUnlocked) {
             return res.status(409).json({
@@ -314,10 +361,13 @@ export const unlockApplicationContact = async (req, res) => {
 
         const pricePaise = await resolvePrice({ resourceType: 'JOB_APPLICATION_CONTACT', resourceId: application._id });
 
-        // If user has insufficient funds, debit will throw
-        const result = await unlock({ ownerId: salon.user_id, resourceType: 'JOB_APPLICATION_CONTACT', resourceId: application._id });
+        const result = await unlock({
+            ownerId: salon.user_id,
+            resourceType: 'JOB_APPLICATION_CONTACT',
+            resourceId: application._id,
+            meta: { applicationId: String(application._id) },
+        });
 
-        // Return success with new unlocked state
         return res.json({
             success: true,
             data: {
@@ -327,9 +377,10 @@ export const unlockApplicationContact = async (req, res) => {
             }
         });
     } catch (error) {
-        if (error instanceof AppError) {
-            return res.status(error.statusCode).json({ success: false, error: { code: error.statusCode, message: error.message } });
-        }
-        return res.status(500).json({ success: false, error: { code: 500, message: error.message } });
+        const code = error?.code || error?.statusCode || 500;
+        return res.status(code).json({
+            success: false,
+            error: { code, message: code >= 500 ? 'Internal Server Error' : error.message }
+        });
     }
 };

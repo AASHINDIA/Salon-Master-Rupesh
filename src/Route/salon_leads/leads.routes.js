@@ -1,6 +1,6 @@
 // routes/leads.routes.js
 import express from "express";
-
+import { protect, optionalAuth } from "../../Middlewares/authMiddleware/auth.js";
 
 import {
     getEmployeeLeads,
@@ -13,8 +13,13 @@ import {
     getAllLeads,
     exportLeads,
     unlockSalonLead,
+    unlockEmployeeLead,
 } from "../../Controller/leadsdata/Leadsdata.js";
 const router = express.Router();
+
+// Reads are public, but when a token is present we use it to reveal contacts
+// the viewer has already unlocked.
+router.use(optionalAuth);
 
 /* Employee */
 router.route("/employee-leads")
@@ -34,6 +39,8 @@ router.post("/leads", createLead);
 router.get("/leads", getAllLeads);
 router.get("/export", exportLeads);
 
-router.post("/salon-leads/:id/unlock", unlockSalonLead);
+// Paid unlock (wallet) — requires authentication
+router.post("/salon-leads/:id/unlock", protect, unlockSalonLead);
+router.post("/employee-leads/:id/unlock", protect, unlockEmployeeLead);
 
 export default router;

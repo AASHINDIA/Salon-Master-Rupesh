@@ -11,7 +11,8 @@ import {
     getRequestedCandidatesForSalon,
     getCandidateRequests,
     getSuggestedCandidates,
-    bulkUploadJobPostings
+    bulkUploadJobPostings,
+    featureJobPosting
 } from '../../Controller/JOB/jobPostingController.js';
 import { protect, roleCheck, authorizeDomain } from '../../Middlewares/authMiddleware/auth.js';
 import upload from '../../Middlewares/Uploadcsv/Uploadcsv.js';
@@ -51,6 +52,9 @@ router.put('/:id', updateJobPosting);
 
 // Close a job posting
 router.patch('/:id/close', closeJobPosting);
+
+// Feature a job posting (wallet-based paid promotion)
+router.post('/:id/feature', featureJobPosting);
 
 // Public routes (no role restriction)
 router.use(protect);

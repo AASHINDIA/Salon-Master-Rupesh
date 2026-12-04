@@ -30,6 +30,9 @@ jobs:
       - name: Run ESLint
         run: npm run lint
 
+      - name: Check generated docs
+        run: npm run docs:check
+
   test:
     name: Test
     runs-on: ubuntu-latest

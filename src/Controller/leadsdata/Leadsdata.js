@@ -1,7 +1,6 @@
 // controllers/leadsdata/Leadsdata.js
 import EmployeeLeads from "../../Modal/Leaddata/empleads.js";
 import SalonLeads from "../../Modal/Leaddata/salonLeads.js";
-import Salon from "../../Modal/Salon/Salon.js";
 import {
   parsePagination,
   handleError,
@@ -10,7 +9,35 @@ import {
   buildDateFilter,
 } from "./leadHelpers.js";
 import { unlock, hasAccess, resolvePrice } from "../../services/paywallService.js";
-import { AppError } from "../../core/errorHandler.js";
+import { maskPhone } from "../../Utils/maskContact.js";
+
+const EMPLOYEE_RESOURCE = "EMPLOYEE_LEAD_CONTACT";
+const SALON_RESOURCE = "LEAD_CONTACT";
+
+/**
+ * Mask a lead's phone unless the current viewer has paid to unlock it.
+ * Lead documents are marketplace data; any authenticated user can unlock any
+ * lead by paying (there is no per-lead owner).
+ */
+const shapeLead = async (lead, resourceType, viewerId) => {
+  const unlocked = viewerId ? await hasAccess(viewerId, resourceType, lead._id) : null;
+  return {
+    ...lead,
+    phone: unlocked ? lead.phone : maskPhone(lead.phone),
+    is_unlocked: Boolean(unlocked),
+  };
+};
+
+const shapeLeads = (leads, resourceType, viewerId) =>
+  Promise.all(leads.map((lead) => shapeLead(lead, resourceType, viewerId)));
+
+const sendUnlockError = (res, error) => {
+  const code = error?.code || error?.statusCode || 500;
+  return res.status(code).json({
+    success: false,
+    error: { code, message: code >= 500 ? "Internal Server Error" : error.message },
+  });
+};
 
 /* ============ EMPLOYEE LEADS ============ */
 
@@ -36,8 +63,10 @@ export const getEmployeeLeads = async (req, res) => {
       EmployeeLeads.countDocuments(filter),
     ]);
 
+    const data = await shapeLeads(leads, EMPLOYEE_RESOURCE, req.user?._id);
+
     return res.status(200).json({
-      data: leads,
+      data,
       pagination: {
         total: totalCount,
         page,
@@ -55,7 +84,8 @@ export const getEmployeeLeadById = async (req, res) => {
   try {
     const lead = await EmployeeLeads.findById(req.params.id).lean();
     if (!lead) return res.status(404).json({ message: "Employee lead not found" });
-    return res.status(200).json(lead);
+    const shaped = await shapeLead(lead, EMPLOYEE_RESOURCE, req.user?._id);
+    return res.status(200).json(shaped);
   } catch (error) {
     return handleError(res, error);
   }
@@ -97,8 +127,10 @@ export const getSalonLeads = async (req, res) => {
       SalonLeads.countDocuments(filter),
     ]);
 
+    const data = await shapeLeads(leads, SALON_RESOURCE, req.user?._id);
+
     return res.status(200).json({
-      data: leads,
+      data,
       pagination: {
         total: totalCount,
         page,
@@ -116,7 +148,8 @@ export const getSalonLeadById = async (req, res) => {
   try {
     const lead = await SalonLeads.findById(req.params.id).lean();
     if (!lead) return res.status(404).json({ message: "Salon lead not found" });
-    return res.status(200).json(lead);
+    const shaped = await shapeLead(lead, SALON_RESOURCE, req.user?._id);
+    return res.status(200).json(shaped);
   } catch (error) {
     return handleError(res, error);
   }
@@ -162,7 +195,12 @@ export const getAllLeads = async (req, res) => {
       SalonLeads.countDocuments(salonFilter),
     ]);
 
-    const allLeads = [...employeeLeads, ...salonLeads].sort(
+    const [shapedEmployee, shapedSalon] = await Promise.all([
+      shapeLeads(employeeLeads, EMPLOYEE_RESOURCE, req.user?._id),
+      shapeLeads(salonLeads, SALON_RESOURCE, req.user?._id),
+    ]);
+
+    const allLeads = [...shapedEmployee, ...shapedSalon].sort(
       (a, b) => new Date(b.createdAt) - new Date(a.createdAt)
     );
     const total = empCount + salonCount;
@@ -279,7 +317,8 @@ export const exportLeads = async (req, res) => {
         [
           csvEscape(row.__type),
           csvEscape(row.name),
-          csvEscape(row.phone),
+          // Phone numbers are paywalled; never export them in full.
+          csvEscape(maskPhone(row.phone)),
           csvEscape(row.location),
           csvEscape(row.salonName),
           csvEscape(Array.isArray(row.skills) ? row.skills.join(", ") : row.skills),
@@ -302,6 +341,8 @@ export const exportLeads = async (req, res) => {
   }
 };
 
+/* ============ PAID UNLOCK ============ */
+
 // POST /salon-leads/:id/unlock
 export const unlockSalonLead = async (req, res) => {
   try {
@@ -311,36 +352,55 @@ export const unlockSalonLead = async (req, res) => {
     const lead = await SalonLeads.findById(leadId).lean();
     if (!lead) return res.status(404).json({ message: "Salon lead not found" });
 
-    // Verify salon ownership
-    const salon = await Salon.findOne({ salon_name: lead.salonName }).lean();
-    if (!salon || salon.user_id.toString() !== ownerId) {
-      return res.status(403).json({ message: "Not authorized to unlock this lead" });
-    }
-
-    // Check if already unlocked
-    const alreadyUnlocked = await hasAccess(ownerId, 'LEAD_CONTACT', leadId);
+    const alreadyUnlocked = await hasAccess(ownerId, SALON_RESOURCE, leadId);
     if (alreadyUnlocked) {
       return res.status(409).json({ message: "Lead already unlocked" });
     }
 
-    // Resolve price
-    const pricePaise = await resolvePrice({ resourceType: 'LEAD_CONTACT', resourceId: leadId });
-
-    // Perform unlock (wallet debit + entitlement creation)
-    const result = await unlock({ ownerId, resourceType: 'LEAD_CONTACT', resourceId: leadId });
+    const pricePaise = await resolvePrice({ resourceType: SALON_RESOURCE, resourceId: leadId });
+    const result = await unlock({
+      ownerId,
+      resourceType: SALON_RESOURCE,
+      resourceId: leadId,
+      meta: { leadId: String(leadId), leadType: "salon" },
+    });
 
     return res.json({
       success: true,
-      data: {
-        ...result,
-        is_unlocked: true,
-        unlock_price_paise: pricePaise,
-      },
+      data: { ...result, is_unlocked: true, unlock_price_paise: pricePaise },
     });
   } catch (error) {
-    if (error instanceof AppError) {
-      return res.status(error.statusCode).json({ success: false, error: { code: error.statusCode, message: error.message } });
+    return sendUnlockError(res, error);
+  }
+};
+
+// POST /employee-leads/:id/unlock
+export const unlockEmployeeLead = async (req, res) => {
+  try {
+    const leadId = req.params.id;
+    const ownerId = req.user._id;
+
+    const lead = await EmployeeLeads.findById(leadId).lean();
+    if (!lead) return res.status(404).json({ message: "Employee lead not found" });
+
+    const alreadyUnlocked = await hasAccess(ownerId, EMPLOYEE_RESOURCE, leadId);
+    if (alreadyUnlocked) {
+      return res.status(409).json({ message: "Lead already unlocked" });
     }
-    return res.status(500).json({ success: false, error: { code: 500, message: error.message } });
+
+    const pricePaise = await resolvePrice({ resourceType: EMPLOYEE_RESOURCE, resourceId: leadId });
+    const result = await unlock({
+      ownerId,
+      resourceType: EMPLOYEE_RESOURCE,
+      resourceId: leadId,
+      meta: { leadId: String(leadId), leadType: "employee" },
+    });
+
+    return res.json({
+      success: true,
+      data: { ...result, is_unlocked: true, unlock_price_paise: pricePaise },
+    });
+  } catch (error) {
+    return sendUnlockError(res, error);
   }
 };

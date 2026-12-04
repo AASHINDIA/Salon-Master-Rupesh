@@ -7,7 +7,6 @@ import Razorpay from "razorpay";
 import crypto from "crypto";
 import dotenv from "dotenv";
 import { unlock, hasAccess, resolvePrice } from "../../services/paywallService.js";
-import { AppError } from "../../core/errorHandler.js";
 
 dotenv.config();
 
@@ -75,12 +74,22 @@ export const createTrainingOrder = async (req, res) => {
 
         /**
          * STEP 3
-         * Calculate price from plan
+         * Resolve the price video-wise: `video.price` wins, then the linked
+         * plan (discounted), then the catalogue/env fallback. This is the same
+         * resolver used by the wallet flow, so both payment methods charge the
+         * same amount for a given video.
          */
-        const finalPrice =
-            plan.discount > 0
-                ? plan.price - (plan.price * plan.discount / 100)
-                : plan.price;
+        const amountPaise = await resolvePrice({
+            resourceType: "TRAINING_VIDEO",
+            resourceId: trainingId,
+        });
+
+        if (!Number.isInteger(amountPaise) || amountPaise <= 0) {
+            return res.status(400).json({
+                success: false,
+                message: "Training price not configured"
+            });
+        }
 
         /**
          * STEP 4
@@ -93,8 +102,8 @@ export const createTrainingOrder = async (req, res) => {
          * Create Razorpay order
          */
         const options = {
-            amount: Math.round(finalPrice * 100), // paisa
-            currency: plan.currency || "INR",
+            amount: amountPaise, // paisa
+            currency: plan.currency || video.currency || "INR",
             receipt,
             notes: {
                 userId: userId.toString(),
@@ -250,8 +259,36 @@ export const walletTrainingPayment = async (req, res) => {
     // Resolve price (plan price or video price)
     const pricePaise = await resolvePrice({ resourceType: 'TRAINING_VIDEO', resourceId: trainingId });
 
-    // Unlock using wallet debit with entitlement creation
-    const result = await unlock({ ownerId: userId, resourceType: 'TRAINING_VIDEO', resourceId: trainingId });
+    // Unlock using wallet debit with entitlement creation.
+    // The legacy TrainingPurchase is created in the SAME transaction so the
+    // rest of the training module (which reads TrainingPurchase) also sees
+    // the purchase.
+    const result = await unlock({
+      ownerId: userId,
+      resourceType: 'TRAINING_VIDEO',
+      resourceId: trainingId,
+      extraOnDebit: async (session, debitResult) => {
+        const txnId = debitResult?.txn?.txnId || `paywall-wallet-${userId}-${trainingId}`;
+        await TrainingPurchase.create(
+          [
+            {
+              user: userId,
+              training: trainingId,
+              plan: video.plan || undefined,
+              transactionId: txnId,
+              paymentStatus: 'completed',
+              accessExpiresAt: null,
+              isActive: true,
+            },
+          ],
+          { session }
+        );
+        await TrainingVideo.updateOne(
+          { _id: trainingId },
+          { $inc: { purchasesCount: 1 } }
+        ).session(session);
+      },
+    });
 
     return res.json({
       success: true,
@@ -262,9 +299,10 @@ export const walletTrainingPayment = async (req, res) => {
       },
     });
   } catch (error) {
-    if (error instanceof AppError) {
-      return res.status(error.statusCode).json({ success: false, error: { code: error.statusCode, message: error.message } });
-    }
-    return res.status(500).json({ success: false, error: { code: 500, message: error.message } });
+    const code = error?.code || error?.statusCode || 500;
+    return res.status(code).json({
+      success: false,
+      error: { code, message: code >= 500 ? 'Internal Server Error' : error.message },
+    });
   }
 };

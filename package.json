@@ -13,7 +13,12 @@
     "test:basic": "node tests/test-basic.js",
     "lint": "eslint src/",
     "docs:generate": "node scripts/generate-docs.js",
-    "migrate:wallet-indexes": "node scripts/migrate-wallet-indexes.js"
+    "docs:sync": "node scripts/generate-docs.js",
+    "docs:check": "node scripts/generate-docs.js --check",
+    "docs:watch": "node --watch scripts/generate-docs.js",
+    "docs:fix-headers": "node scripts/generate-docs.js --fix-headers",
+    "migrate:wallet-indexes": "node scripts/migrate-wallet-indexes.js",
+    "seed:paywall": "node scripts/seed-paywall-products.js"
   },
   "dependencies": {
     "bcryptjs": "^2.4.3",

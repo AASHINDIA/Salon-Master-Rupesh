@@ -46,7 +46,7 @@ paywallService.unlock({ ownerId, resourceType, resourceId })
   resource_type: String,        // 'JOB_APPLICATION_CONTACT', 'TRAINING_VIDEO', ...
   resource_id: String,          // resource identifier (application _id, video _id, ...)
   price_paise: Number,          // amount charged (0 for free unlocks)
-  wallet_txn_id: String,        // Transaction._id from the debit
+  wallet_txn_id: String,        // Transaction.txnId (public UUID) from the debit
   granted_via: Enum,            // 'WALLET' | 'HIRED' | 'FREE' | 'ADMIN' | 'PREMIUM'
   status: Enum,                 // 'ACTIVE' | 'REFUNDED' | 'REVOKED' | 'EXPIRED'
   expires_at: Date | null,      // for time-limited unlocks (e.g., featured job)
@@ -84,16 +84,23 @@ const pricePaise = await resolvePrice({ resourceType, resourceId });
 ```
 
 **Priority order:**
-1. `PaywallProduct` with `code === resourceType` and `is_active: true`
-2. Per-resource override (e.g., `TrainingVideo.price`, `video.plan.price`)
+1. Per-resource override (e.g. `TrainingVideo.price` in rupees, or the linked
+   `Plan` with its discount; `JobPosting.featured_price_paise`)
+2. `PaywallProduct` with `code === resourceType` and `is_active: true` (fallback)
 3. Environment variable `PAYWALL_<RESOURCE_TYPE>_RUPEES`
 4. Fallback: `0` (free)
+
+> **Training videos are priced per video.** The video's own `price` field
+> (rupees) always wins, so every video can have a different paywall price. The
+> `TRAINING_VIDEO` catalogue row and `PAYWALL_TRAINING_VIDEO_RUPEES` are only
+> used when a video has neither a price nor a linked plan.
 
 ### Env defaults (in `.env`)
 
 ```bash
 PAYWALL_JOB_CONTACT_RUPEES=20
 PAYWALL_LEAD_CONTACT_RUPEES=20
+PAYWALL_EMPLOYEE_LEAD_CONTACT_RUPEES=20
 PAYWALL_FEATURED_JOB_RUPEES=199
 PAYWALL_TRAINING_VIDEO_RUPEES=299   # used when no plan/video price
 ```
@@ -135,12 +142,14 @@ const result = await unlock({
 
 ### What happens inside
 
-1. `pricePaise = await resolvePrice(...)`
-2. Ensure wallet exists (lazy create zero balance)
-3. `debit(ownerId, pricePaise, { ... onDebit: async (session, debitResult) => {`
-   - Create `Entitlement` record (core)
-   - Call `extraOnDebit` if provided (feature adapter)
-4. Return debit result + wallet state
+1. `hasAccess(...)` short-circuit — an existing active entitlement is returned as an idempotent replay and **never charged again**.
+2. `pricePaise = await resolvePrice(...)` (or an explicit `pricePaise` override).
+3. If `pricePaise === 0` → create the `Entitlement` only (`granted_via` = HIRED/FREE/…) and skip the wallet entirely.
+4. Otherwise ensure the wallet exists (lazy create, zero balance), then call
+   `debit(ownerId, pricePaise, { idempotencyKey: 'paywall:<type>:<id>:<owner>', ... })`:
+   - Create the `Entitlement` record (core) inside the debit transaction.
+   - Call `extraOnDebit` if provided (feature adapter), in the same transaction.
+5. Return the debit result + entitlement + wallet state.
 
 ### Response
 
@@ -148,7 +157,7 @@ const result = await unlock({
 {
   "amount": 2000,
   "type": "DEBIT",
-  "idempotencyKey": "debit:...",
+  "idempotencyKey": "paywall:JOB_APPLICATION_CONTACT:<applicationId>:<ownerId>",
   "idempotentReplay": false,
   "user": { "id": "...", "name": "Salon Owner", "email": "...", "phone": "..." },
   "wallet": { "walletId": "...", "balance": 48000, "heldBalance": 0, "currency": "INR", "status": "ACTIVE" },
@@ -174,10 +183,11 @@ Some resources are free for certain users. Use `granted_via` to track why:
 ```js
 // In feature adapter — e.g., when applicant status becomes "Hired"
 await unlock({
-  ownerId: salon.userId,
+  ownerId: salon.user_id,
   resourceType: 'JOB_APPLICATION_CONTACT',
   resourceId: applicationId,
-  extraOnDebit: undefined  // price = 0, granted_via = 'HIRED'
+  grantedVia: 'HIRED',
+  pricePaise: 0,            // explicit free unlock (skips the wallet)
 });
 ```
 
@@ -195,13 +205,13 @@ The `walletDebit.js` `debit()` function accepts an optional `onDebit` callback:
 ```js
 await debit(userId, amountPaise, {
   type: 'DEBIT',
-  referenceType: 'PAYWALL',
-  referenceId: `paywall:${resourceType}:${resourceId}`,
-  idempotencyKey: `paywall:${resourceType}:${resourceId}`,
+  referenceType: 'MANUAL',                       // Transaction.referenceType enum
+  referenceId: `paywall:${resourceType}:${resourceId}:${userId}`,
+  idempotencyKey: `paywall:${resourceType}:${resourceId}:${userId}`,
   meta: { resourceType, resourceId },
   onDebit: async (session, debitResult) => {
     // Runs INSIDE the wallet transaction
-    // debitResult = { wallet, txn }
+    // debitResult = { wallet, txn, ledgerEntry }
     
     // Example: create TrainingPurchase + increment counter
     const purchase = new TrainingPurchase({ user: ownerId, training: resourceId, ... });
@@ -234,8 +244,8 @@ const RESOURCE_TYPE = 'FEATURED_JOB';
 // In resolvePrice() — already handles TRAINING_VIDEO specially
 // Add your override here if needed
 if (resourceType === 'FEATURED_JOB' && resourceId) {
-  const job = await JobPosting.findById(resourceId).select('featuredPrice').lean();
-  if (job?.featuredPrice) return Math.round(job.featuredPrice * 100);
+  const job = await JobPosting.findById(resourceId).select('featured_price_paise').lean();
+  if (job?.featured_price_paise > 0) return Math.round(job.featured_price_paise);
 }
 ```
 
@@ -305,10 +315,36 @@ router.post('/jobpost/:id/feature', protect, async (req, res) => {
 |---|---|
 | Resource type | `TRAINING_VIDEO` |
 | Resource ID | `TrainingVideo._id` |
-| Price | `Plan.discountedPrice` or `video.price` → paise |
-| Free bypass | `accessType === 'free'`, trial not expired, premium plan scope, admin |
-| Unlock creates | `Entitlement` + legacy `TrainingPurchase` + `purchasesCount++` |
+| Price | Video-wise `video.price` (rupees) → discounted `Plan.price` → catalogue/env fallback (paise) |
+| Free bypass | `accessType === 'free'`, premium plan scope, admin |
+| Unlock creates | `Entitlement` + legacy `TrainingPurchase` + `purchasesCount++` (same transaction) |
 | Endpoint | `POST /api/v1/paymentroute/payments/wallet` |
+| Access check | `resolveVideoAccess` checks Entitlement first, then legacy `TrainingPurchase` |
+
+#### Per-video pricing (each video different)
+
+`TrainingVideo.price` is in **rupees** and is already exposed by the existing
+admin update endpoint — no new schema field is needed:
+
+```bash
+# Set/change the paywall price for one video
+PUT /api/v1/tranging/trending-videos/:videoId
+{ "price": 499 }        # ₹499 for this video
+
+# Video detail/listing already returns "price"
+GET /api/v1/tranging/getVideoById/:id
+GET /api/v1/tranging/trending-videos
+```
+
+Resolution for `TRAINING_VIDEO`:
+
+1. `video.price` (per-video, rupees → paise) ← **wins**
+2. linked `Plan.price` minus `Plan.discount`
+3. `PaywallProduct` row `TRAINING_VIDEO` (optional global fallback)
+4. `PAYWALL_TRAINING_VIDEO_RUPEES`
+
+Both the wallet flow and the Razorpay order use the same resolver, so a video
+costs the same whichever payment method the user chooses.
 
 ### Salon Lead Contact
 
@@ -319,6 +355,30 @@ router.post('/jobpost/:id/feature', protect, async (req, res) => {
 | Price | ₹20 (`PAYWALL_LEAD_CONTACT_RUPEES`) |
 | Free bypass | None |
 | Endpoint | `POST /api/v1/leadsdata/salon-leads/:id/unlock` |
+| Masking | `phone` masked until the viewer unlocks that lead |
+
+### Employee Lead Contact
+
+| | |
+|---|---|
+| Resource type | `EMPLOYEE_LEAD_CONTACT` |
+| Resource ID | `EmployeeLeads._id` |
+| Price | ₹20 (`PAYWALL_EMPLOYEE_LEAD_CONTACT_RUPEES`) |
+| Free bypass | None |
+| Endpoint | `POST /api/v1/leadsdata/employee-leads/:id/unlock` |
+| Masking | `phone` masked until the viewer unlocks that lead |
+
+### Featured Job
+
+| | |
+|---|---|
+| Resource type | `FEATURED_JOB` |
+| Resource ID | `JobPosting._id` |
+| Price | ₹199 (`PAYWALL_FEATURED_JOB_RUPEES`) or per-job `featured_price_paise` |
+| Duration | 30 days (`config.paywall.featuredJobDays`), extensible via `?days`/body `days` |
+| Unlock sets | `JobPosting.is_featured = true`, `featured_until` (same transaction) |
+| Endpoint | `POST /api/v1/jobpost/:id/feature` |
+| Listing | `getAllJobPostings` sorts `is_featured` first |
 
 ---
 
@@ -333,7 +393,7 @@ GET /api/v1/paywall/price?resourceType=JOB_APPLICATION_CONTACT&resourceId=<id>
 Response:
 
 ```json
-{ "success": true, "data": { "resourceType": "...", "resourceId": "...", "price_paise": 2000 } }
+{ "success": true, "data": { "resourceType": "...", "resourceId": "...", "price_paise": 2000, "is_unlocked": false } }
 ```
 
 ### Unlock
@@ -342,6 +402,11 @@ Response:
 POST /api/v1/paywall/unlock
 { "resourceType": "JOB_APPLICATION_CONTACT", "resourceId": "<id>" }
 ```
+
+The generic endpoint whitelists resource types and enforces ownership for
+`JOB_APPLICATION_CONTACT` and `FEATURED_JOB` (the salon must own the
+application/job). Leads and training videos are marketplace content any
+authenticated user may buy. Already-unlocked resources return `409`.
 
 ### List Entitlements
 
@@ -353,6 +418,9 @@ GET /api/v1/paywall/entitlements?resourceType=...&status=ACTIVE&page=1&limit=20
 
 ## 11. Admin APIs
 
+All admin routes require a valid admin/superadmin bearer token
+(`authenticate` + `authorizeRole(['ADMIN'])`).
+
 ```
 GET    /api/v1/admin/paywall/products           # list
 GET    /api/v1/admin/paywall/products/:code     # get one
@@ -361,6 +429,15 @@ PUT    /api/v1/admin/paywall/products/:code     # update
 DELETE /api/v1/admin/paywall/products/:code     # delete
 GET    /api/v1/admin/paywall/revenue?resourceType=...  # revenue by owner
 ```
+
+### Seeding the catalogue
+
+```bash
+npm run seed:paywall                 # upsert all products from PAYWALL_* env defaults
+PAYWALL_JOB_CONTACT_RUPEES=25 npm run seed:paywall
+```
+
+`scripts/seed-paywall-products.js` is idempotent: it upserts by `code`.
 
 ### Product create body
 
@@ -462,12 +539,43 @@ curl -X POST "https://api.example.com/api/v1/admin/paywall/products" \
 | `src/services/walletDebit.js` | `debit()` with `onDebit` hook |
 | `src/modules/paywall/controller.js` | Generic `/paywall/*` endpoints |
 | `src/modules/paywall/routes.js` | Generic routes |
-| `src/modules/paywall/admin/routes.js` | Admin product/revenue routes |
-| `src/Controller/JOB/jobApplicationController.js` | Job contact adapter + unlock endpoint |
+| `src/modules/paywall/admin/routes.js` | Admin product/revenue routes (auth + admin role) |
+| `src/Controller/JOB/jobApplicationController.js` | Job contact adapter + unlock endpoint + Hired auto-unlock |
+| `src/Controller/JOB/jobPostingController.js` | Featured-job adapter + `/feature` endpoint |
+| `src/Modal/JOB/JobPosting.js` | `is_featured`, `featured_until`, `featured_price_paise` |
 | `src/Controller/Tranginvideo/payment.js` | Training video wallet payment |
-| `src/Controller/leadsdata/Leadsdata.js` | Salon lead unlock |
+| `src/Controller/leadsdata/Leadsdata.js` | Salon + employee lead unlock + masking |
+| `scripts/seed-paywall-products.js` | Idempotent price-catalogue seed (`npm run seed:paywall`) |
+| `tests/paywall.test.js` | Paywall/unlock test suite |
 | `src/Utils/maskContact.js` | Unified masking helpers |
 | `src/Config/index.js` | `paywall.*` env config |
+
+---
+
+## 16. Implementation Status (verified)
+
+| Area | Status |
+|------|--------|
+| Price resolution (catalogue → per-resource → env → 0) | ✅ |
+| Paid unlock + wallet debit (atomic, ledgered) | ✅ |
+| Idempotent replay / double-charge prevention | ✅ |
+| Free / Hired / zero-price unlock | ✅ |
+| Job applicant contact masking + reveal (phone/email/socials together) | ✅ |
+| Hired auto-unlock on status update | ✅ |
+| Salon + employee lead masking, auth, unlock | ✅ |
+| Training video wallet payment creates `TrainingPurchase` + access | ✅ |
+| Featured job purchase + listing priority | ✅ |
+| Admin paywall auth | ✅ |
+| Seed script + paywall tests | ✅ |
+| Generic endpoint type whitelist + ownership checks | ✅ |
+
+### Known deployment notes
+
+- Run `npm run migrate:wallet-indexes` once after deploy.
+- Production needs a MongoDB replica set for ACID transactions; standalone
+  deployments fall back to non-transactional writes with a warning.
+- Run `npm run seed:paywall` to populate `PaywallProduct` (otherwise env
+  defaults are used).
 
 ---
 

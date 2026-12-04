@@ -11,6 +11,8 @@ import Emp from '../../Modal/Dummaydata/Emp.js';
 import fs from 'fs';
 import csv from 'csv-parser';
 import { importJobPostings } from '../../services/jobPostingImport.service.js';
+import { unlock, hasAccess, resolvePrice } from '../../services/paywallService.js';
+import { config } from '../../Config/index.js';
 
 
 export const createJobPosting = async (req, res) => {
@@ -522,7 +524,8 @@ export const getAllJobPostings = async (req, res) => {
         const jobs = await JobPosting.find(query)
             .populate('salon_id', 'salon_name brand_name image_path address')
             .populate('required_skills')
-            .sort({ posted_date: -1 })
+            // Active paid promotions rank above organic listings.
+            .sort({ is_featured: -1, posted_date: -1 })
             .skip(skip)
             .limit(pageSize);
 
@@ -787,9 +790,69 @@ export const closeJobPosting = async (req, res) => {
 };
 
 
+// Feature a job posting (wallet-based paid promotion)
+export const featureJobPosting = async (req, res) => {
+    try {
+        const salon = await Salon.findOne({ user_id: req.user._id });
+        if (!salon) {
+            return res.status(404).json({ success: false, message: 'Salon not found' });
+        }
+
+        const job = await JobPosting.findOne({ _id: req.params.id, salon_id: salon._id });
+        if (!job) {
+            return res.status(404).json({ success: false, message: 'Job not found or not authorized' });
+        }
+
+        const alreadyFeatured = await hasAccess(salon.user_id, 'FEATURED_JOB', job._id);
+        if (alreadyFeatured) {
+            return res.status(409).json({
+                success: false,
+                error: { code: 409, message: 'Job is already featured' }
+            });
+        }
+
+        const days = Math.min(
+            Math.max(parseInt(req.body?.days, 10) || config.paywall.featuredJobDays, 1),
+            365
+        );
+        const expiresAt = new Date(Date.now() + days * 24 * 60 * 60 * 1000);
+        const pricePaise = await resolvePrice({ resourceType: 'FEATURED_JOB', resourceId: job._id });
+
+        const result = await unlock({
+            ownerId: salon.user_id,
+            resourceType: 'FEATURED_JOB',
+            resourceId: job._id,
+            expiresAt,
+            meta: { jobId: String(job._id), days },
+            // Mark the job as featured in the same transaction as the debit.
+            extraOnDebit: async (session) => {
+                await JobPosting.updateOne(
+                    { _id: job._id },
+                    { is_featured: true, featured_until: expiresAt }
+                ).session(session);
+            },
+        });
+
+        return res.json({
+            success: true,
+            data: {
+                ...result,
+                is_featured: true,
+                featured_until: expiresAt,
+                unlock_price_paise: pricePaise,
+            },
+        });
+    } catch (error) {
+        const code = error?.code || error?.statusCode || 500;
+        return res.status(code).json({
+            success: false,
+            error: { code, message: code >= 500 ? 'Internal Server Error' : error.message }
+        });
+    }
+};
+
 export const getAllJobPost = async () => {
     try {
-
 
         const jobs = await JobPosting.find({})
             .populate('required_skills')

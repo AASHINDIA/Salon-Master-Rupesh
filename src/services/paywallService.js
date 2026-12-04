@@ -1,176 +1,305 @@
-import mongoose from 'mongoose';
-import { Wallet, Entitlement, PaywallProduct, Plan } from '../models/index.js';
+import { Entitlement, PaywallProduct, Plan } from '../models/index.js';
+import TrainingVideo from '../Modal/SuperAdmin/TraningVideos.js';
+import JobPosting from '../Modal/JOB/JobPosting.js';
 import { debit } from './walletDebit.js';
+import { ensureUserWallet } from './walletProvisioning.js';
 import { config } from '../Config/index.js';
 import { AppError } from '../core/errorHandler.js';
+import { withTransaction, isDuplicateKeyError } from '../core/transaction.js';
+
+const roundPaise = (rupees) => Math.round(Number(rupees) * 100);
+
+/**
+ * Resolve the configured default price (in rupees) for a known resource type.
+ * Returns `undefined` when the type has no default (then we fall back to 0).
+ */
+const defaultRupeesFor = (resourceType) => {
+  switch (resourceType) {
+    case 'JOB_APPLICATION_CONTACT':
+      return config.paywall.jobContactRupees;
+    case 'LEAD_CONTACT':
+      return config.paywall.leadContactRupees;
+    case 'EMPLOYEE_LEAD_CONTACT':
+      return config.paywall.employeeLeadContactRupees;
+    case 'FEATURED_JOB':
+      return config.paywall.featuredJobRupees;
+    case 'TRAINING_VIDEO':
+      return config.paywall.trainingVideoRupees;
+    default:
+      return undefined;
+  }
+};
 
 /**
  * Resolve the price (in paise) for a given resource.
  *
  * Priority:
- *  1. DB catalogue – PaywallProduct matching `resourceType` (code field).
- *  2. Per‑resource override: if `resourceId` is a training‑video id we look up
- *     the video's price/plan, if a job‑application id we could look up a job‑specific
- *     override, etc.
- *  3. Env defaults from `config.paywall.<resourceType>_rupees`.
+ *  1. Per-resource override – training video `price`/`plan`, featured-job override.
+ *  2. DB catalogue – `PaywallProduct` with `code === resourceType` (fallback for
+ *     resources that do not carry their own price).
+ *  3. Environment/config default for the resource type (`config.paywall.*`).
+ *  4. 0 (free).
  *
- * Returns the price in paise (positive integer) or throws if unknown.
+ * For training videos the per-video `price` (rupees) always wins, so every
+ * video can have its own paywall price. The `TRAINING_VIDEO` catalogue row and
+ * `PAYWALL_TRAINING_VIDEO_RUPEES` are only fallbacks for videos with no price
+ * and no plan.
+ *
+ * @returns {Promise<number>} positive integer paise (0 means free)
  */
 export const resolvePrice = async ({ resourceType, resourceId }) => {
-   // 1️⃣ Try the DB catalogue
-   const product = await PaywallProduct.findOne({ code: resourceType, is_active: true }).lean();
-   if (product) {
-     return product.price_paise;
-   }
+  if (!resourceType) {
+    throw new AppError(400, 'resourceType is required');
+  }
 
-   // 2️⃣ Per‑resource overrides (training video price, job‑specific overrides, etc.)
-   if (resourceId) {
-     // training video: resourceId = video _id
-     if (resourceType === 'TRAINING_VIDEO') {
-       const TrainingVideo = mongoose.model('TrainingVideo');
-       const video = await TrainingVideo.findById(resourceId).select('price plan').lean();
-       if (video && video.price) {
-         const paise = Math.round(Number(video.price) * 100);
-         return paise;
-       }
-       // fall through to plan price if video.price is absent
-       if (video && video.plan) {
-         const plan = await Plan.findById(video.plan).select('price').lean();
-         if (plan && plan.price) {
-           const paise = Math.round(Number(plan.price) * 100);
-           return paise;
-         }
-       }
-     }
+  // 1️⃣ Per-resource overrides (video-wise / job-wise pricing)
+  if (resourceId) {
+    if (resourceType === 'TRAINING_VIDEO') {
+      const video = await TrainingVideo.findById(resourceId).select('price plan').lean();
+      if (video) {
+        // Per-video price wins over every global default.
+        if (Number(video.price) > 0) {
+          return roundPaise(video.price);
+        }
+        if (video.plan) {
+          const plan = await Plan.findById(video.plan).select('price discount').lean();
+          if (plan && Number(plan.price) > 0) {
+            const base = Number(plan.price);
+            const discount = Number(plan.discount) || 0;
+            const finalPrice = discount > 0 ? base - (base * discount) / 100 : base;
+            return roundPaise(finalPrice);
+          }
+        }
+      }
+    }
 
-     // job‑application‑contact override – optional; currently use env default
-     if (resourceType === 'JOB_APPLICATION_CONTACT') {
-       // nothing extra – fall through to env default
-     }
-   }
+    if (resourceType === 'FEATURED_JOB') {
+      const job = await JobPosting.findById(resourceId).select('featured_price_paise').lean();
+      if (job && Number(job.featured_price_paise) > 0) {
+        return Math.round(Number(job.featured_price_paise));
+      }
+    }
+  }
 
-   // 3️⃣ Env defaults – look up the appropriate key for the resource type
-   const envMap = {
-     job_contact: process.env.PAYWALL_JOB_CONTACT_RUPEES,
-     lead_contact: process.env.PAYWALL_LEAD_CONTACT_RUPEES,
-     featured_job: process.env.PAYWALL_FEATURED_JOB_RUPEES,
-     training_video: process.env.PAYWALL_TRAINING_VIDEO_RUPEES,
-   };
-   const rawRupees = envMap[resourceType] || process.env[`PAYWALL_${resourceType.toUpperCase()}_RUPEES`];
-   if (rawRupees !== undefined) {
-     const rupees = Number(rawRupees);
-     if (!isNaN(rupees) && rupees >= 0) {
-       return Math.round(rupees * 100);
-     }
-   }
+  // 2️⃣ DB catalogue (management-editable fallback)
+  const product = await PaywallProduct.findOne({ code: resourceType, is_active: true }).lean();
+  if (product) {
+    return Number(product.price_paise) || 0;
+  }
 
-   // Ultimate fallback – 0 (free)
-   return 0;
+  // 3️⃣ Configured default for the resource type
+  const rupees = defaultRupeesFor(resourceType);
+  if (rupees !== undefined) {
+    return roundPaise(rupees);
+  }
+
+  // 4️⃣ Unknown type → free
+  return 0;
 };
 
 /**
  * Check whether a user already has an active entitlement for a resource.
  *
- * @param {string} ownerId          Main‑app user _id (wallet owner)
- * @param {string} resourceType     Resource type string (e.g. 'JOB_APPLICATION_CONTACT')
- * @param {string} resourceId       Resource identifier (e.g. job application _id, video _id)
- * @returns {Promise<import('../models/Entitlement').default|null>} Entitlement doc or null
+ * @param {string|import('mongoose').Types.ObjectId} ownerId  Main-app user _id (wallet owner)
+ * @param {string} resourceType
+ * @param {string|import('mongoose').Types.ObjectId} resourceId
+ * @returns {Promise<object|null>} Entitlement document (lean) or null
  */
 export const hasAccess = async (ownerId, resourceType, resourceId) => {
-   const entitlement = await Entitlement.findOne({
-     owner_id: ownerId,
-     resource_type: resourceType,
-     resource_id: resourceId,
-     status: 'ACTIVE',
-   }).lean();
+  if (!ownerId || !resourceType || resourceId === undefined || resourceId === null) {
+    return null;
+  }
 
-   if (!entitlement) return null;
+  const entitlement = await Entitlement.findOne({
+    owner_id: ownerId,
+    resource_type: resourceType,
+    resource_id: String(resourceId),
+    status: 'ACTIVE',
+  }).lean();
 
-   // If there's an expiry, ensure it hasn't passed
-   if (entitlement.expires_at && entitlement.expires_at <= new Date()) {
-     return null;
-   }
-
-   return entitlement;
+  if (!entitlement) return null;
+  if (entitlement.expires_at && new Date(entitlement.expires_at) <= new Date()) {
+    return null;
+  }
+  return entitlement;
 };
 
 /**
- * Internal hook that creates an Entitlement inside the wallet transaction.
- * Called by wallet `debit()` via the `onDebit` option.
- *
- * @param {import('mongoose').ClientSession} session
- * @param {object} debitResult        Result from `debitWallet` (contains wallet, txn)
- * @param {object} params             { ownerId, resourceType, resourceId, pricePaise }
+ * Create one Entitlement row. Runs inside the caller's transaction session
+ * when provided. Throws a duplicate-key error if the unique
+ * (owner, type, resource) index already exists — callers translate that into
+ * an idempotent replay.
  */
-const createEntitlementHook = async (session, debitResult, { ownerId, resourceType, resourceId, pricePaise }) => {
-   const entitlement = new Entitlement({
-     owner_id: ownerId,
-     resource_type: resourceType,
-     resource_id: resourceId,
-     price_paise: pricePaise,
-     wallet_txn_id: debitResult.txn._id,
-     granted_via: 'WALLET',
-     status: 'ACTIVE',
-     expires_at: null,
-     meta: { resource_type: resourceType, resource_id: resourceId },
-   });
-   await entitlement.save({ session });
+const createEntitlement = async (
+  session,
+  { ownerId, resourceType, resourceId, pricePaise, walletTxnId, grantedVia, expiresAt, meta }
+) => {
+  const doc = new Entitlement({
+    owner_id: ownerId,
+    resource_type: resourceType,
+    resource_id: String(resourceId),
+    price_paise: pricePaise,
+    wallet_txn_id: walletTxnId ? String(walletTxnId) : undefined,
+    granted_via: grantedVia || 'WALLET',
+    status: 'ACTIVE',
+    expires_at: expiresAt || null,
+    meta: {
+      resource_type: resourceType,
+      resource_id: String(resourceId),
+      ...(meta || {}),
+    },
+  });
+  await doc.save(session ? { session } : undefined);
+  return doc;
 };
 
+const entitlementToObject = (doc) => (doc && typeof doc.toObject === 'function' ? doc.toObject() : doc);
+
 /**
- * Unlock a paid resource for a user.
+ * Unlock a paid (or free/granted) resource for a user.
  *
- * The function:
- *   1. Resolves the price for the resource.
- *   2. Ensures the user has a wallet (auto‑provisioned, zero balance).
- *   3. Calls the wallet `debit()` service with an `onDebit` hook that,
- *      inside the same transaction, creates an `Entitlement` row so the money
- *      movement and the entitlement are atomic.
- *   4. Returns the debit result (wallet balance, transaction id, etc.).
+ * - `pricePaise > 0`: debits the wallet and creates the entitlement in one
+ *   atomic transaction (idempotent key = `paywall:<type>:<id>:<owner>`).
+ * - `pricePaise === 0` (or an explicit override): creates the entitlement
+ *   without touching the wallet, recording `grantedVia` (HIRED/FREE/ADMIN/PREMIUM).
  *
  * @param {object} params
- * @param {string} params.ownerId          Main‑app user _id that pays
- * @param {string} params.resourceType     Resource type key
- * @param {string} params.resourceId       Resource identifier
- * @param {function} [params.extraOnDebit] Optional extra side‑effect hook called after the entitlement is created.
- * @returns {Promise<object>} debit result from the wallet service
- * @throws {AppError} if insufficient funds, user not found, etc.
+ * @param {string|import('mongoose').Types.ObjectId} params.ownerId
+ * @param {string} params.resourceType
+ * @param {string|import('mongoose').Types.ObjectId} params.resourceId
+ * @param {function} [params.extraOnDebit] Optional side-effect hook `(session, debitResult) => Promise`
+ * @param {string} [params.grantedVia='WALLET'] WALLET | HIRED | FREE | ADMIN | PREMIUM
+ * @param {Date|null} [params.expiresAt=null] Optional entitlement expiry
+ * @param {object} [params.meta] Extra audit metadata
+ * @param {number} [params.pricePaise] Force a price (e.g. 0 for Hired bypass)
+ * @returns {Promise<object>} debit result (or `{ entitlement, amount: 0, free: true }`)
  */
-export const unlock = async ({ ownerId, resourceType, resourceId, extraOnDebit }) => {
-   // 1️⃣ Resolve price
-   const pricePaise = await resolvePrice({ resourceType, resourceId });
-   if (pricePaise < 0) {
-     throw new AppError(400, 'Unable to resolve unlock price for this resource');
-   }
+export const unlock = async ({
+  ownerId,
+  resourceType,
+  resourceId,
+  extraOnDebit,
+  grantedVia = 'WALLET',
+  expiresAt = null,
+  meta = {},
+  pricePaise: priceOverride,
+}) => {
+  if (!ownerId) throw new AppError(400, 'ownerId is required');
+  if (!resourceType) throw new AppError(400, 'resourceType is required');
+  if (resourceId === undefined || resourceId === null || resourceId === '') {
+    throw new AppError(400, 'resourceId is required');
+  }
 
-   // 2️⃣ Ensure the owner has a wallet (auto‑provision, zero‑balance)
-   const wallet = await Wallet.findOne({ userId: ownerId });
-   if (!wallet) {
-     // lazy provision – the wallet will be created with zero balance
-     const { wallet: newWallet } = await new Wallet({ userId: ownerId, balance: 0, currency: 'INR', status: 'active' }).save();
-     // note: we do NOT apply the signup bonus here; that is only for new registrations
-   }
+  // Already unlocked → idempotent replay, never charge again.
+  const existing = await hasAccess(ownerId, resourceType, resourceId);
+  if (existing) {
+    return {
+      entitlement: existing,
+      amount: Number(existing.price_paise) || 0,
+      idempotentReplay: true,
+      free: Number(existing.price_paise) === 0,
+      granted_via: existing.granted_via,
+      is_unlocked: true,
+    };
+  }
 
-   // 3️⃣ Perform the debit with the onDebit hook.
-   const onDebit = async (session, debitResult) => {
-     // Create the core Entitlement record atomically
-     await createEntitlementHook(session, debitResult, { ownerId, resourceType, resourceId, pricePaise });
-     // If caller provided an extra hook, run it too
-     if (typeof extraOnDebit === 'function') {
-       await extraOnDebit(session, debitResult);
-     }
-   };
+  const pricePaise = priceOverride !== undefined
+    ? Number(priceOverride)
+    : await resolvePrice({ resourceType, resourceId });
 
-   const debitResult = await debit(ownerId, pricePaise, {
-     type: 'DEBIT',
-     referenceType: 'MANUAL',
-     referenceId: `paywall:${resourceType}:${resourceId}`,
-     meta: {
-       resourceType,
-       resourceId,
-     },
-     onDebit,
-   });
+  if (!Number.isFinite(pricePaise) || pricePaise < 0) {
+    throw new AppError(400, 'Unable to resolve unlock price for this resource');
+  }
+  if (!Number.isInteger(pricePaise)) {
+    throw new AppError(400, 'Unlock price must be an integer number of paise');
+  }
 
-   return debitResult;
+  // --- Free / granted unlock (no wallet movement) ---
+  if (pricePaise === 0) {
+    try {
+      const entitlement = await withTransaction(async (session) => {
+        const doc = await createEntitlement(session, {
+          ownerId,
+          resourceType,
+          resourceId,
+          pricePaise: 0,
+          grantedVia,
+          expiresAt,
+          meta,
+        });
+        if (typeof extraOnDebit === 'function') {
+          await extraOnDebit(session, { entitlement: doc, txn: null, wallet: null });
+        }
+        return doc;
+      });
+
+      return {
+        entitlement: entitlementToObject(entitlement),
+        amount: 0,
+        free: true,
+        idempotentReplay: false,
+        granted_via: grantedVia,
+        is_unlocked: true,
+      };
+    } catch (error) {
+      if (isDuplicateKeyError(error)) {
+        const again = await hasAccess(ownerId, resourceType, resourceId);
+        if (again) {
+          return {
+            entitlement: again,
+            amount: 0,
+            free: true,
+            idempotentReplay: true,
+            granted_via: again.granted_via,
+            is_unlocked: true,
+          };
+        }
+      }
+      throw error;
+    }
+  }
+
+  // --- Paid unlock ---
+  await ensureUserWallet(ownerId);
+
+  const idempotencyKey = `paywall:${resourceType}:${resourceId}:${ownerId}`;
+  let createdEntitlement = null;
+
+  const onDebit = async (session, debitResult) => {
+    createdEntitlement = await createEntitlement(session, {
+      ownerId,
+      resourceType,
+      resourceId,
+      pricePaise,
+      walletTxnId: debitResult?.txn?.txnId,
+      grantedVia,
+      expiresAt,
+      meta,
+    });
+    if (typeof extraOnDebit === 'function') {
+      await extraOnDebit(session, debitResult);
+    }
+  };
+
+  const result = await debit(ownerId, pricePaise, {
+    type: 'DEBIT',
+    referenceType: 'MANUAL',
+    referenceId: idempotencyKey,
+    idempotencyKey,
+    meta: { resourceType, resourceId: String(resourceId), ...(meta || {}) },
+    onDebit,
+  });
+
+  if (!createdEntitlement) {
+    // A concurrent/concurrent-replay path may have committed the entitlement.
+    createdEntitlement = await hasAccess(ownerId, resourceType, resourceId);
+  }
+
+  return {
+    ...result,
+    entitlement: entitlementToObject(createdEntitlement),
+    is_unlocked: true,
+  };
 };
+
+export default { resolvePrice, hasAccess, unlock };

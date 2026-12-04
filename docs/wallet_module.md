@@ -27,7 +27,7 @@
 | Wallet status | `ACTIVE`, `FROZEN`, `CLOSED` |
 | Transaction type | `TOPUP`, `DEBIT`, `CREDIT`, `TRANSFER`, `REFUND`, `REVERSAL`, `HOLD`, `RELEASE`, `CAPTURE` |
 | Transaction status | `INITIATED`, `PENDING`, `SUCCESS`, `FAILED`, `REVERSED`, `PARTIALLY_REFUNDED`, `REFUNDED` |
-| Reference type | `PAYMENT_ORDER`, `TRANSFER`, `REFUND`, `HOLD`, `MANUAL`, `PAYWALL` |
+| Reference type | `PAYMENT_ORDER`, `TRANSFER`, `REFUND`, `HOLD`, `MANUAL` |
 | Entitlement status | `ACTIVE`, `REFUNDED`, `REVOKED`, `EXPIRED` |
 | Entitlement granted_via | `WALLET`, `HIRED`, `FREE`, `ADMIN`, `PREMIUM` |
 
@@ -637,10 +637,13 @@ curl -X POST "https://api.example.com/api/v1/leadsdata/salon-leads/<leadId>/unlo
 
 | Feature | Resource Type | Unlock Endpoint | Price Source | Free Bypass |
 |---------|--------------|-----------------|--------------|-------------|
-| Job applicant contact | `JOB_APPLICATION_CONTACT` | `POST /jobapp/applications/:id/unlock` | `PAYWALL_JOB_CONTACT_RUPEES` (default ₹20) | Applicant status = `Hired` |
-| Training video | `TRAINING_VIDEO` | `POST /paymentroute/payments/wallet` | Video `Plan` price or `video.price` | Free video, trial, premium plan, admin |
+| Job applicant contact | `JOB_APPLICATION_CONTACT` | `POST /jobapp/applications/:id/unlock` | `PAYWALL_JOB_CONTACT_RUPEES` (default ₹20) | Applicant status = `Hired` (auto-unlock) |
+| Training video | `TRAINING_VIDEO` | `POST /paymentroute/payments/wallet` | Video-wise `video.price` → discounted `Plan.price` → catalogue/env fallback | Free video, premium plan, admin |
 | Salon lead contact | `LEAD_CONTACT` | `POST /leadsdata/salon-leads/:id/unlock` | `PAYWALL_LEAD_CONTACT_RUPEES` (default ₹20) | None |
-| Featured job | `FEATURED_JOB` | `POST /jobpost/:id/feature` | `PAYWALL_FEATURED_JOB_RUPEES` (default ₹199) | Admin |
+| Employee lead contact | `EMPLOYEE_LEAD_CONTACT` | `POST /leadsdata/employee-leads/:id/unlock` | `PAYWALL_EMPLOYEE_LEAD_CONTACT_RUPEES` (default ₹20) | None |
+| Featured job | `FEATURED_JOB` | `POST /jobpost/:id/feature` | `PAYWALL_FEATURED_JOB_RUPEES` (default ₹199) or `featured_price_paise` | None |
+
+> Seed prices with `npm run seed:paywall` (idempotent upsert of `PaywallProduct`).
 
 ---
 

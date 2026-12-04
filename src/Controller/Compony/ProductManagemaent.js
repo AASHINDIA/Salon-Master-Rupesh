@@ -1,6 +1,8 @@
 
 import Category from '../../Modal/Compony/Category.js';
 import Product from '../../Modal/Compony/Products.js';
+
+import OrderRecived from '../../Modal/OrderMangement/OrderRecived.js';
 import mongoose from 'mongoose';
 import { validationResult } from 'express-validator';
 import { uploadToCloudinary } from '../../Utils/imageUpload.js'
@@ -411,38 +413,69 @@ export const updateProduct = async (req, res) => {
 /**
  * Delete a product
  */
+
+
 export const deleteProduct = async (req, res) => {
+  const session = await mongoose.startSession();
+
   try {
-    const product = await Product.findById(req.params.id);
+    session.startTransaction();
+
+    // 1. Find product
+    const product = await Product.findById(req.params.id).session(session);
 
     if (!product) {
+      await session.abortTransaction();
+
       return res.status(404).json({
         success: false,
-        message: 'Product not found'
+        message: "Product not found"
       });
     }
 
-    // Check if the current user is the product owner or admin
-    if (product.UserId.toString() !== req.user.id && !req.user.isAdmin) {
+    // 2. Check ownership or admin permission
+    if (
+      product.UserId.toString() !== req.user.id &&
+      !req.user.isAdmin
+    ) {
+      await session.abortTransaction();
+
       return res.status(403).json({
         success: false,
-        message: 'Not authorized to delete this product'
+        message: "Not authorized to delete this product"
       });
     }
 
-    // Soft delete by changing status
-    product.status = 'archived';
-    await product.save();
+    // 3. Permanently delete all associated orders
+    const deletedOrders = await OrderRecived.deleteMany({
+      product_id: product._id
+    }).session(session);
 
-    res.json({
+    // 4. Permanently delete product
+    await Product.findByIdAndDelete(product._id).session(session);
+
+    // 5. Commit transaction
+    await session.commitTransaction();
+
+    return res.status(200).json({
       success: true,
-      message: 'Product archived successfully'
+      message: "Product and associated orders permanently deleted",
+      data: {
+        productId: product._id,
+        deletedOrders: deletedOrders.deletedCount
+      }
     });
+
   } catch (error) {
-    res.status(500).json({
+    await session.abortTransaction();
+
+    return res.status(500).json({
       success: false,
       message: error.message
     });
+
+  } finally {
+    await session.endSession();
   }
 };
 

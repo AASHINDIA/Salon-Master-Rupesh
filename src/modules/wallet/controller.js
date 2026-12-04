@@ -38,16 +38,12 @@ const requireWallet = async (userId, session = null) => {
  * Creates zero-balance wallet (no signup bonus) for users registered before wallet feature.
  */
 const getOrCreateWallet = async (userId) => {
-  let wallet = await Wallet.findOne({ userId });
-  if (wallet) return wallet;
+  const existing = await Wallet.findOne({ userId });
+  if (existing) return existing;
 
-  wallet = await Wallet.create({
-    userId,
-    balance: 0,
-    heldBalance: 0,
-    currency: 'INR',
-    status: 'ACTIVE',
-  });
+  // `ensureUserWallet` handles the concurrent-first-request race (duplicate
+  // key) and never applies the signup bonus to legacy users.
+  const { wallet } = await ensureUserWallet(userId);
   return wallet;
 };
 
