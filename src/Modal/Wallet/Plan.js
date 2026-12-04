@@ -114,7 +114,6 @@ PlanSchema.virtual("discountedPrice").get(function () {
 
 /* Compound index */
 PlanSchema.index({ isActive: 1, priority: -1 });
-PlanSchema.index({ slug: 1 });
 PlanSchema.index({ scope: 1, isActive: 1, priority: -1 });
 
 export default mongoose.model("Plan", PlanSchema);

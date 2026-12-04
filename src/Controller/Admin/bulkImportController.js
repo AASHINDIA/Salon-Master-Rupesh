@@ -264,11 +264,8 @@ export const approveBatchEndpoint = async (req, res) => {
       });
     }
 
-    await approveBatch(id, req.user._id);
-
-    // Start processing
     const updatedBatch = await approveBatch(id, req.user._id);
-    
+
     // Start processing
     executeBatch(id).catch(err => console.error(`Batch ${id} execution failed:`, err));
 

@@ -4,6 +4,7 @@ import { Parser } from 'json2csv';
 import XLSX from 'xlsx';
 import ImportBatch from '../Modal/Import/ImportBatch.js';
 import ImportRow from '../Modal/Import/ImportRow.js';
+import Salon from '../Modal/Salon/Salon.js';
 import { normalizePhone, normalizeName, nameSimilarity, findDuplicates, isSuppressed, addToSuppression, generateUniqueSlug } from './listingCreateService.js';
 
 /**
@@ -332,8 +333,21 @@ export async function processBatchPreview(batchId) {
 export async function executeBatch(batchId) {
   const batch = await ImportBatch.findById(batchId);
   if (!batch) throw new Error('BATCH_NOT_FOUND');
+  
+  // Handle already processed/processing batches gracefully
+  if (batch.status === 'PROCESSING') {
+    console.warn(`Batch ${batchId} is already PROCESSING, skipping duplicate execution`);
+    return { batch, summary: { created: batch.created_rows, total: batch.total_rows, valid: batch.valid_rows } };
+  }
+  if (batch.status === 'COMPLETED') {
+    console.warn(`Batch ${batchId} is already COMPLETED, skipping duplicate execution`);
+    return { batch, summary: { created: batch.created_rows, total: batch.total_rows, valid: batch.valid_rows } };
+  }
+  if (batch.status === 'FAILED' || batch.status === 'CANCELLED' || batch.status === 'ROLLED_BACK') {
+    throw new Error(`BATCH_NOT_READY: batch is in ${batch.status} state`);
+  }
   if (batch.status !== 'VALIDATED' && batch.status !== 'AWAITING_APPROVAL') {
-    throw new Error('BATCH_NOT_READY');
+    throw new Error(`BATCH_NOT_READY: unexpected status ${batch.status}`);
   }
 
   batch.status = 'PROCESSING';
@@ -441,12 +455,6 @@ export async function executeBatch(batchId) {
     await batch.save();
     throw error;
   }
-}
-      duplicate: batch.duplicate_rows,
-      invalid: batch.invalid_rows,
-      flagged: batch.flagged_rows,
-    },
-  };
 }
 
 /**
