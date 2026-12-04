@@ -9,25 +9,24 @@ import {
   getWalletTransactions,
   adjustWalletBalance,
 } from './controller.js';
-import { authenticate } from '../../core/auth.js';
-import { authorizeRole } from '../../core/auth.js';
+import { protect, authorizeDomain } from '../../Middlewares/authMiddleware/auth.js';
 
 const router = express.Router();
 
+// Use the same auth pattern as the rest of the admin surface: `protect` loads
+// the user document (so `req.user.domain_type` is available) and
+// `authorizeDomain` accepts both admins and superadmins.
+const adminOnly = [protect, authorizeDomain('admin', 'superadmin')];
+
 // Static paths must be declared before `/:walletId` so "stats" is not treated
 // as an id.
-router.get('/transactions', authenticate, authorizeRole(['ADMIN']), getAllTransactions);
-router.get('/wallets', authenticate, authorizeRole(['ADMIN']), getAllWallets);
-router.get('/wallets/stats', authenticate, authorizeRole(['ADMIN']), getWalletStats);
-router.get('/wallets/:walletId', authenticate, authorizeRole(['ADMIN']), getWalletById);
-router.get(
-  '/wallets/:walletId/transactions',
-  authenticate,
-  authorizeRole(['ADMIN']),
-  getWalletTransactions
-);
-router.post('/wallets/:walletId/adjust', authenticate, authorizeRole(['ADMIN']), adjustWalletBalance);
-router.post('/wallets/:walletId/freeze-unfreeze', authenticate, authorizeRole(['ADMIN']), freezeUnfreezeWallet);
-router.post('/wallets/:walletId/reconcile', authenticate, authorizeRole(['ADMIN']), reconcileWallet);
+router.get('/transactions', ...adminOnly, getAllTransactions);
+router.get('/wallets', ...adminOnly, getAllWallets);
+router.get('/wallets/stats', ...adminOnly, getWalletStats);
+router.get('/wallets/:walletId', ...adminOnly, getWalletById);
+router.get('/wallets/:walletId/transactions', ...adminOnly, getWalletTransactions);
+router.post('/wallets/:walletId/adjust', ...adminOnly, adjustWalletBalance);
+router.post('/wallets/:walletId/freeze-unfreeze', ...adminOnly, freezeUnfreezeWallet);
+router.post('/wallets/:walletId/reconcile', ...adminOnly, reconcileWallet);
 
 export default router;

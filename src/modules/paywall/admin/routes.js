@@ -6,12 +6,14 @@ import { withTransaction } from '../../../core/transaction.js';
 import { v4 as uuidv4 } from 'uuid';
 import mongoose from 'mongoose';
 import { logger } from '../../../core/logger.js';
-import { authenticate, authorizeRole } from '../../../core/auth.js';
+import { protect, authorizeDomain } from '../../../Middlewares/authMiddleware/auth.js';
 
 const router = express.Router();
 
-// All admin routes require a valid admin/superadmin token.
-router.use(authenticate, authorizeRole(['ADMIN']));
+// All admin routes require a valid admin/superadmin token. `protect` loads the
+// user document so `req.user.domain_type` is populated for `authorizeDomain`
+// (superadmin included) — the same pattern used across the admin API.
+router.use(protect, authorizeDomain('admin', 'superadmin'));
 
 const escapeRegex = (value) => String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 

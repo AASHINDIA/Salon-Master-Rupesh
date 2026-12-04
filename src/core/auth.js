@@ -1,4 +1,5 @@
 import jwt from 'jsonwebtoken';
+import User from '../Modal/Users/User.js';
 import { config } from '../Config/index.js';
 import { logger } from './logger.js';
 import { AppError } from './errorHandler.js';
@@ -31,15 +32,28 @@ export const authenticate = (req, res, next) => {
   }
 };
 
-export const authorizeRole = (roles) => (req, res, next) => {
-  const rawRole = String(req.user?.role || req.user?.domain_type || '').toLowerCase();
-  // `superadmin` is a superset of `admin` for wallet operations.
-  const normalizedRole = rawRole === 'superadmin' ? 'admin' : rawRole;
-  const allowed = roles.map((role) => String(role).toLowerCase());
+export const authorizeRole = (roles) => async (req, res, next) => {
+  try {
+    const allowed = roles.map((role) => String(role).toLowerCase());
+    let rawRole = String(req.user?.role || req.user?.domain_type || '').toLowerCase();
 
-  if (!req.user || !allowed.includes(normalizedRole)) {
-    logger.warn({ user: req.user, requestId: req.id }, 'Authorization failed');
-    return res.status(403).json({ success: false, error: { code: 403, message: 'Forbidden' } });
+    // Older tokens may only carry `id`. Resolve the role from the user record
+    // so valid admin/superadmin sessions are not rejected.
+    if (!rawRole && req.user?.id) {
+      const user = await User.findById(req.user.id).select('domain_type');
+      rawRole = String(user?.domain_type || '').toLowerCase();
+    }
+
+    // `superadmin` is a superset of `admin` for admin operations.
+    const normalizedRole = rawRole === 'superadmin' ? 'admin' : rawRole;
+
+    if (!req.user || !allowed.includes(normalizedRole)) {
+      logger.warn({ user: req.user, requestId: req.id }, 'Authorization failed');
+      return res.status(403).json({ success: false, error: { code: 403, message: 'Forbidden' } });
+    }
+    return next();
+  } catch (error) {
+    logger.warn({ err: error, requestId: req.id }, 'Authorization error');
+    return res.status(401).json({ success: false, error: { code: 401, message: 'Unauthorized' } });
   }
-  next();
 };
