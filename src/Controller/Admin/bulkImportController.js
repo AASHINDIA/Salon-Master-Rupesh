@@ -231,13 +231,10 @@ export const confirmBatch = async (req, res) => {
       });
     }
 
-    // Update status to PROCESSING immediately
-    batch.status = 'PROCESSING';
-    await batch.save();
-
-    // Start processing in background
+    // Start processing in background (executeBatch will update status to PROCESSING)
     executeBatch(id).catch(err => console.error(`Batch ${id} execution failed:`, err));
 
+    // Return current batch state (still VALIDATED, will change to PROCESSING when executeBatch runs)
     return res.json({
       success: true,
       message: 'Batch processing started',
