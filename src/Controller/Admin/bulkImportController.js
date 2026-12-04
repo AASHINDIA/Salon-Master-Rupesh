@@ -102,9 +102,8 @@ export const uploadBatch = async (req, res) => {
       success: true,
       message: 'Batch uploaded and preview generated',
       data: {
-        batchId: batch._id,
-        status: batch.status,
-        ...result.summary,
+        batch: result.batch,
+        summary: result.summary,
       },
     });
   } catch (error) {
@@ -197,13 +196,17 @@ export const confirmBatch = async (req, res) => {
       });
     }
 
-    // Run in background
+    // Update status to PROCESSING immediately
+    batch.status = 'PROCESSING';
+    await batch.save();
+
+    // Start processing in background
     executeBatch(id).catch(err => console.error(`Batch ${id} execution failed:`, err));
 
     return res.json({
       success: true,
       message: 'Batch processing started',
-      data: { batchId: id },
+      data: batch,
     });
   } catch (error) {
     console.error('Error confirming batch:', error);
@@ -232,11 +235,15 @@ export const approveBatchEndpoint = async (req, res) => {
     await approveBatch(id, req.user._id);
 
     // Start processing
+    const updatedBatch = await approveBatch(id, req.user._id);
+    
+    // Start processing
     executeBatch(id).catch(err => console.error(`Batch ${id} execution failed:`, err));
 
     return res.json({
       success: true,
       message: 'Batch approved and processing started',
+      data: updatedBatch,
     });
   } catch (error) {
     console.error('Error approving batch:', error);
@@ -262,11 +269,12 @@ export const cancelBatchEndpoint = async (req, res) => {
       });
     }
 
-    await cancelBatch(id);
+    const cancelledBatch = await cancelBatch(id);
 
     return res.json({
       success: true,
       message: 'Batch cancelled',
+      data: cancelledBatch,
     });
   } catch (error) {
     console.error('Error cancelling batch:', error);
@@ -297,7 +305,10 @@ export const rollbackBatchEndpoint = async (req, res) => {
     return res.json({
       success: true,
       message: 'Rollback completed',
-      data: result.summary,
+      data: {
+        batch: result.batch,
+        summary: result.summary,
+      },
     });
   } catch (error) {
     console.error('Error rolling back batch:', error);
