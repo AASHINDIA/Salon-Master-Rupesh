@@ -79,21 +79,56 @@ export const uploadBatch = async (req, res) => {
       });
     }
 
-    // Create batch record
-    const batch = new ImportBatch({
-      created_by: req.user._id,
-      file_name: req.file.originalname,
-      file_url: `data:${req.file.mimetype};base64,${req.file.buffer.toString('base64')}`, // temporary inline storage
-      file_hash: fileHash,
-      source_type,
-      source_note,
-      default_category,
-      mode: mode || 'SKIP_EXISTING',
-      publish_mode: publish_mode || 'DRAFT',
-      allow_no_phone: allow_no_phone === 'true',
-    });
+    // Create batch record (with idempotency - handle race condition)
+    let batch;
+    try {
+      batch = new ImportBatch({
+        created_by: req.user._id,
+        file_name: req.file.originalname,
+        file_url: `data:${req.file.mimetype};base64,${req.file.buffer.toString('base64')}`, // temporary inline storage
+        file_hash: fileHash,
+        source_type,
+        source_note,
+        default_category,
+        mode: mode || 'SKIP_EXISTING',
+        publish_mode: publish_mode || 'DRAFT',
+        allow_no_phone: allow_no_phone === 'true',
+      });
 
-    await batch.save();
+      await batch.save();
+    } catch (saveError) {
+      // Handle race condition: another request created the same batch
+      if (saveError.code === 11000 && saveError.keyPattern?.file_hash) {
+        const existing = await ImportBatch.findOne({ file_hash: fileHash });
+        if (existing) {
+          // If existing batch is in a terminal state, reset it for reprocessing
+          if (['CANCELLED', 'FAILED', 'ROLLED_BACK'].includes(existing.status)) {
+            existing.status = 'UPLOADED';
+            existing.source_type = source_type;
+            existing.source_note = source_note;
+            existing.default_category = default_category;
+            existing.mode = mode || 'SKIP_EXISTING';
+            existing.publish_mode = publish_mode || 'DRAFT';
+            existing.allow_no_phone = allow_no_phone === 'true';
+            existing.file_name = req.file.originalname;
+            existing.file_url = `data:${req.file.mimetype};base64,${req.file.buffer.toString('base64')}`;
+            existing.total_rows = 0;
+            existing.valid_rows = 0;
+            existing.duplicate_rows = 0;
+            existing.invalid_rows = 0;
+            existing.flagged_rows = 0;
+            existing.created_rows = 0;
+            existing.last_processed_row = 0;
+            existing.error_file_url = undefined;
+            await existing.save();
+            await ImportRow.deleteMany({ batch_id: existing._id });
+          }
+          batch = existing;
+        }
+      } else {
+        throw saveError;
+      }
+    }
 
     // Process preview (parse, validate, dedupe)
     const result = await processBatchPreview(batch._id);
