@@ -17,7 +17,20 @@ const router = express.Router();
 
 const storage = multer.memoryStorage(); // ✅ stores buffer in memory
 
-const upload = multer({ storage });
+const upload = multer({
+    storage,
+    limits: {
+        fileSize: 1 * 1024 * 1024, // 1 MB per file
+        files: 10
+    },
+    fileFilter: (req, file, cb) => {
+        if (!file.mimetype.startsWith("image/")) {
+            return cb(new Error("Only image files are allowed"));
+        }
+
+        cb(null, true);
+    }
+});
 
 
 
