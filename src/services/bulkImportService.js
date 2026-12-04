@@ -2,6 +2,8 @@ import fs from 'fs';
 import path from 'path';
 import { Parser } from 'json2csv';
 import XLSX from 'xlsx';
+import ImportBatch from '../Modal/Import/ImportBatch.js';
+import ImportRow from '../Modal/Import/ImportRow.js';
 import { normalizePhone, normalizeName, nameSimilarity, findDuplicates, isSuppressed, addToSuppression, generateUniqueSlug } from './listingCreateService.js';
 
 /**
