@@ -90,6 +90,7 @@ const createPaymentRecord = async (doc, session) => {
 
 const paymentOptions = (job, pricePaise) => ({
     status: isPaidJob(job) ? 'PAID' : (job?.payment_status || 'PENDING'),
+    payment_required: !isPaidJob(job),
     amount_paise: Number(pricePaise) || 0,
     currency: 'INR',
     is_published: isPaidJob(job) && job?.is_active !== false,
@@ -279,6 +280,7 @@ export const createJobPosting = async (req, res) => {
             success: true,
             message,
             data: populatedJob,
+            payment_required: !isPaidJob(populatedJob),
             payment: {
                 ...paymentOptions(populatedJob, pricePaise),
                 options: {
@@ -382,6 +384,98 @@ export const getJobPostingPaymentStatus = async (req, res) => {
     }
 };
 
+// Shared wallet flow for the single JOB_POSTING fee: resolve the price, debit
+// the wallet atomically with the entitlement, record the payment and publish
+// the job (plus any extra fields such as the featured promotion). Also repairs
+// the job document on non-transactional (standalone Mongo) deployments.
+const publishJobPostingWithWallet = async ({ salon, job, source, extraSet = {} }) => {
+    const pricePaise = await resolvePrice({ resourceType: 'JOB_POSTING' });
+
+    // Never publish for free because the price could not be resolved.
+    if (!Number.isInteger(pricePaise) || pricePaise < 0) {
+        throw new AppError(503, 'Job posting payment is not configured. Please contact support.', {
+            code: 'PRICE_NOT_CONFIGURED'
+        });
+    }
+    if (pricePaise === 0 && !(await isExplicitFreePrice('JOB_POSTING'))) {
+        throw new AppError(503, 'Job posting price could not be resolved. Please contact support.', {
+            code: 'PRICE_NOT_CONFIGURED'
+        });
+    }
+
+    const paidAt = new Date();
+    const method = pricePaise > 0 ? 'WALLET' : 'FREE';
+
+    const publishFields = (details) => ({
+        payment_status: 'PAID',
+        is_active: true,
+        posted_at: paidAt,
+        posted_date: paidAt,
+        payment: details,
+        ...extraSet
+    });
+
+    const recordFields = (details) => ({
+        job_id: job._id,
+        salon_id: salon._id,
+        owner_id: salon.user_id,
+        method: details.method,
+        amount_paise: pricePaise,
+        currency: 'INR',
+        status: 'PAID',
+        entitlement_id: details.entitlement_id,
+        wallet_id: details.wallet_id,
+        wallet_txn_id: details.wallet_txn_id,
+        paid_at: paidAt
+    });
+
+    const result = await unlock({
+        ownerId: salon.user_id,
+        resourceType: 'JOB_POSTING',
+        resourceId: job._id,
+        pricePaise,
+        grantedVia: method,
+        meta: { jobId: String(job._id), source },
+        extraOnDebit: async (session, context) => {
+            const details = walletPaymentDetails({ pricePaise, context, paidAt, method });
+            await createPaymentRecord(recordFields(details), session);
+            await JobPosting.updateOne(
+                { _id: job._id, payment_status: { $ne: 'PAID' } },
+                { $set: publishFields(details) }
+            ).session(session);
+        }
+    });
+
+    // Standalone Mongo may have committed the debit and entitlement but not the
+    // job update. Repair that here so a retry never leaves a paid job hidden.
+    let fresh = await JobPosting.findById(job._id);
+    if (!isPaidJob(fresh)) {
+        const details = {
+            method,
+            amount_paise: pricePaise,
+            currency: 'INR',
+            status: 'PAID',
+            paid_at: paidAt,
+            entitlement_id: result?.entitlement?._id || null,
+            wallet_id: result?.wallet?.walletId || null,
+            wallet_txn_id: result?.transaction?.txnId || null,
+            wallet_balance_after: result?.wallet?.balance ?? null
+        };
+        await withTransaction(async (session) => {
+            const existing = await JobPostingPayment.findOne({ job_id: job._id, status: 'PAID' }).session(session);
+            if (!existing) await createPaymentRecord(recordFields(details), session);
+            await JobPosting.updateOne(
+                { _id: job._id, payment_status: { $ne: 'PAID' } },
+                { $set: publishFields(details) }
+            ).session(session);
+        });
+        fresh = await JobPosting.findById(job._id);
+    }
+
+    const populated = await JobPosting.findById(job._id).populate('required_skills');
+    return { pricePaise, result, populated, paidAt };
+};
+
 // POST /api/v1/jobpost/:id/payment/wallet
 export const payJobPostingWithWallet = async (req, res) => {
     try {
@@ -402,102 +496,12 @@ export const payJobPostingWithWallet = async (req, res) => {
             });
         }
 
-        const pricePaise = await resolvePrice({ resourceType: 'JOB_POSTING' });
-
-        // Never publish for free because the price could not be resolved.
-        if (!Number.isInteger(pricePaise) || pricePaise < 0) {
-            return res.status(503).json({
-                success: false,
-                code: 'PRICE_NOT_CONFIGURED',
-                message: 'Job posting payment is not configured. Please contact support.'
-            });
-        }
-        if (pricePaise === 0 && !(await isExplicitFreePrice('JOB_POSTING'))) {
-            return res.status(503).json({
-                success: false,
-                code: 'PRICE_NOT_CONFIGURED',
-                message: 'Job posting price could not be resolved. Please contact support.'
-            });
-        }
-
-        const paidAt = new Date();
-
-        const result = await unlock({
-            ownerId: salon.user_id,
-            resourceType: 'JOB_POSTING',
-            resourceId: job._id,
-            pricePaise,
-            grantedVia: pricePaise > 0 ? 'WALLET' : 'FREE',
-            meta: { jobId: String(job._id), source: 'job_posting_wallet' },
-            extraOnDebit: async (session, context) => {
-                const details = walletPaymentDetails({
-                    pricePaise,
-                    context,
-                    paidAt,
-                    method: pricePaise > 0 ? 'WALLET' : 'FREE'
-                });
-                await createPaymentRecord({
-                    job_id: job._id,
-                    salon_id: salon._id,
-                    owner_id: salon.user_id,
-                    method: details.method,
-                    amount_paise: pricePaise,
-                    currency: 'INR',
-                    status: 'PAID',
-                    entitlement_id: details.entitlement_id,
-                    wallet_id: details.wallet_id,
-                    wallet_txn_id: details.wallet_txn_id,
-                    paid_at: paidAt
-                }, session);
-                await JobPosting.updateOne(
-                    { _id: job._id, payment_status: { $ne: 'PAID' } },
-                    { $set: { payment_status: 'PAID', is_active: true, posted_at: paidAt, posted_date: paidAt, payment: details } }
-                ).session(session);
-            }
+        const { pricePaise, result, populated } = await publishJobPostingWithWallet({
+            salon,
+            job,
+            source: 'job_posting_wallet'
         });
 
-        // Non-transactional deployments (standalone Mongo) may have committed
-        // the debit and entitlement but not the job update. Repair that here so
-        // a retry never leaves a paid job hidden.
-        let fresh = await JobPosting.findById(job._id);
-        if (!isPaidJob(fresh)) {
-            const details = {
-                method: pricePaise > 0 ? 'WALLET' : 'FREE',
-                amount_paise: pricePaise,
-                currency: 'INR',
-                status: 'PAID',
-                paid_at: paidAt,
-                entitlement_id: result?.entitlement?._id || null,
-                wallet_id: result?.wallet?.walletId || null,
-                wallet_txn_id: result?.transaction?.txnId || null,
-                wallet_balance_after: result?.wallet?.balance ?? null
-            };
-            await withTransaction(async (session) => {
-                const existing = await JobPostingPayment.findOne({ job_id: job._id, status: 'PAID' }).session(session);
-                if (!existing) {
-                    await createPaymentRecord({
-                        job_id: job._id,
-                        salon_id: salon._id,
-                        owner_id: salon.user_id,
-                        method: details.method,
-                        amount_paise: pricePaise,
-                        currency: 'INR',
-                        status: 'PAID',
-                        entitlement_id: details.entitlement_id,
-                        wallet_id: details.wallet_id,
-                        wallet_txn_id: details.wallet_txn_id,
-                        paid_at: paidAt
-                    }, session);
-                }
-                await JobPosting.updateOne(
-                    { _id: job._id, payment_status: { $ne: 'PAID' } },
-                    { $set: { payment_status: 'PAID', is_active: true, posted_at: paidAt, posted_date: paidAt, payment: details } }
-                ).session(session);
-            });
-            fresh = await JobPosting.findById(job._id);
-        }
-
-        const populated = await JobPosting.findById(job._id).populate('required_skills');
         return res.status(200).json({
             success: true,
             message: 'Payment successful. Job posting is now live.',
@@ -1747,7 +1751,7 @@ export const closeJobPosting = async (req, res) => {
 };
 
 
-// Feature a job posting (wallet-based paid promotion)
+// Feature a job posting (single JOB_POSTING payment: publish + promote).
 export const featureJobPosting = async (req, res) => {
     try {
         const salon = await Salon.findOne({ user_id: req.user._id });
@@ -1760,11 +1764,15 @@ export const featureJobPosting = async (req, res) => {
             return res.status(404).json({ success: false, message: 'Job not found or not authorized' });
         }
 
-        const alreadyFeatured = await hasAccess(salon.user_id, 'FEATURED_JOB', job._id);
-        if (alreadyFeatured) {
-            return res.status(409).json({
-                success: false,
-                error: { code: 409, message: 'Job is already featured' }
+        // One payment only: an already published job is never charged again.
+        if (isPaidJob(job)) {
+            const populated = await JobPosting.findById(job._id).populate('required_skills');
+            return res.status(200).json({
+                success: true,
+                alreadyPaid: true,
+                message: 'Job posting is already published',
+                data: populated,
+                payment: paymentOptions(populated, populated?.payment?.amount_paise || 0)
             });
         }
 
@@ -1773,38 +1781,27 @@ export const featureJobPosting = async (req, res) => {
             365
         );
         const expiresAt = new Date(Date.now() + days * 24 * 60 * 60 * 1000);
-        const pricePaise = await resolvePrice({ resourceType: 'FEATURED_JOB', resourceId: job._id });
 
-        const result = await unlock({
-            ownerId: salon.user_id,
-            resourceType: 'FEATURED_JOB',
-            resourceId: job._id,
-            expiresAt,
-            meta: { jobId: String(job._id), days },
-            // Mark the job as featured in the same transaction as the debit.
-            extraOnDebit: async (session) => {
-                await JobPosting.updateOne(
-                    { _id: job._id },
-                    { is_featured: true, featured_until: expiresAt }
-                ).session(session);
-            },
+        const { pricePaise, result, populated } = await publishJobPostingWithWallet({
+            salon,
+            job,
+            source: 'job_posting_feature',
+            extraSet: { is_featured: true, featured_until: expiresAt }
         });
 
         return res.json({
             success: true,
+            message: 'Payment successful. Job posting is now live and featured.',
             data: {
-                ...result,
+                ...(typeof populated.toObject === 'function' ? populated.toObject() : populated),
                 is_featured: true,
-                featured_until: expiresAt,
-                unlock_price_paise: pricePaise,
+                featured_until: expiresAt
             },
+            payment: paymentOptions(populated, pricePaise),
+            wallet: result?.wallet || null
         });
     } catch (error) {
-        const code = error?.code || error?.statusCode || 500;
-        return res.status(code).json({
-            success: false,
-            error: { code, message: code >= 500 ? 'Internal Server Error' : error.message }
-        });
+        return sendPaywallError(res, error, 'Error paying for job posting');
     }
 };
 

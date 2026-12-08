@@ -75,7 +75,7 @@ router.put('/:id', updateJobPosting);
 router.patch('/:id/close', closeJobPosting);
 
 // Feature a job posting (wallet-based paid promotion)
-router.post('/:id/feature', featureJobPosting);
+router.post('/:id/feature', protect, authorizeDomain('salon'), featureJobPosting);
 
 // Public routes (no role restriction)
 router.use(protect);

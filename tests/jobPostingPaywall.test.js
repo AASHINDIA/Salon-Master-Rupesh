@@ -21,6 +21,7 @@ import {
   getAllJobPostings,
   getJobPostingPaymentStatus,
   settleJobPostingRazorpayPayment,
+  featureJobPosting,
 } from '../src/Controller/JOB/jobPostingController.js';
 
 const makeRes = () => {
@@ -135,6 +136,8 @@ describe('job posting paywall', () => {
     expect(res.body.data.payment.amount_paise).toBe(config.paywall.jobPostingRupees * 100);
     expect(res.body.payment.methods).toEqual(['WALLET', 'RAZORPAY']);
     expect(res.body.payment.is_published).toBe(false);
+    expect(res.body.payment_required).toBe(true);
+    expect(res.body.payment.payment_required).toBe(true);
   });
 
   test('unpaid drafts stay out of the public listing', async () => {
@@ -260,6 +263,68 @@ describe('job posting paywall', () => {
 
     expect(res.statusCode).toBe(402);
     expect(res.body.code).toBe('PAYMENT_REQUIRED');
+  });
+
+  test('the feature endpoint never publishes an unpaid draft for free', async () => {
+    const draftRes = await createJob();
+    const draft = draftRes.body.data;
+    const before = await Wallet.findById(wallet._id).lean();
+
+    // Balance (₹50) is below the ₹99 posting fee.
+    const res = makeRes();
+    await featureJobPosting(makeReq({ user, params: { id: String(draft._id) } }), res);
+
+    expect(res.statusCode).toBe(422);
+
+    const after = await Wallet.findById(wallet._id).lean();
+    expect(after.balance).toBe(before.balance);
+
+    const stored = await JobPosting.findById(draft._id).lean();
+    expect(stored.payment_status).toBe('PENDING');
+    expect(stored.is_active).toBe(false);
+  });
+
+  test('the feature endpoint publishes and promotes with the single posting fee', async () => {
+    const draftRes = await createJob();
+    const draft = draftRes.body.data;
+    const price = config.paywall.jobPostingRupees * 100;
+    await Wallet.updateOne({ _id: wallet._id }, { $set: { balance: price + 5000 } });
+
+    const res = makeRes();
+    await featureJobPosting(
+      makeReq({ user, params: { id: String(draft._id) }, body: { days: 10 } }),
+      res
+    );
+
+    expect(res.statusCode).toBe(200);
+    expect(res.body.data.payment_status).toBe('PAID');
+    expect(res.body.data.is_active).toBe(true);
+    expect(res.body.data.is_featured).toBe(true);
+    expect(res.body.payment.amount_paise).toBe(price);
+
+    const after = await Wallet.findById(wallet._id).lean();
+    expect(after.balance).toBe(5000);
+
+    const record = await JobPostingPayment.findOne({
+      job_id: draft._id,
+      status: 'PAID',
+      method: 'WALLET'
+    }).lean();
+    expect(record.amount_paise).toBe(price);
+  });
+
+  test('the feature endpoint never charges an already published job twice', async () => {
+    const paid = created.jobs[0];
+    const before = await Wallet.findById(wallet._id).lean();
+
+    const res = makeRes();
+    await featureJobPosting(makeReq({ user, params: { id: String(paid._id) } }), res);
+
+    expect(res.statusCode).toBe(200);
+    expect(res.body.alreadyPaid).toBe(true);
+
+    const after = await Wallet.findById(wallet._id).lean();
+    expect(after.balance).toBe(before.balance);
   });
 
   test('a paid job can be edited exactly once', async () => {

@@ -60,6 +60,15 @@ const assertCanUnlock = async (req, resourceType, resourceId) => {
 
     const job = await JobPosting.findOne({ _id: resourceId, salon_id: salon._id }).lean();
     if (!job) throw new AppError(404, 'Job not found or not authorized');
+
+    // A promotion only makes sense for a job that is already paid and live.
+    // Otherwise the salon would be charged for a hidden draft.
+    if (job.payment_status && job.payment_status !== 'PAID') {
+      throw new AppError(402, 'Pay the job posting fee and publish this job before promoting it.');
+    }
+    if (job.is_active === false) {
+      throw new AppError(409, 'This job is not active. Publish it before promoting it.');
+    }
   }
 
   // Marketplace content: any authenticated user may buy, but the resource
