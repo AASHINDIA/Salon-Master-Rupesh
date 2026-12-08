@@ -5,28 +5,67 @@ import { debit } from './walletDebit.js';
 import { ensureUserWallet } from './walletProvisioning.js';
 import { config } from '../Config/index.js';
 import { AppError } from '../core/errorHandler.js';
+import { logger } from '../core/logger.js';
 import { withTransaction, isDuplicateKeyError } from '../core/transaction.js';
 
 const roundPaise = (rupees) => Math.round(Number(rupees) * 100);
 
 /**
+ * Hard safety net for every paid resource type. If the config value is missing
+ * (for example because a long-running process booted before the key was added),
+ * we must never silently fall back to "free" — use the known price instead.
+ */
+const HARD_DEFAULT_RUPEES = {
+  JOB_APPLICATION_CONTACT: 20,
+  LEAD_CONTACT: 20,
+  EMPLOYEE_LEAD_CONTACT: 20,
+  FEATURED_JOB: 199,
+  TRAINING_VIDEO: 299,
+  JOB_POSTING: 99,
+};
+
+const warnedMissingDefaults = new Set();
+
+const safeRupees = (resourceType, configured, fallback) => {
+  const value = Number(configured);
+  if (Number.isFinite(value) && value >= 0) return value;
+
+  if (!warnedMissingDefaults.has(resourceType)) {
+    warnedMissingDefaults.add(resourceType);
+    logger.warn(
+      { resourceType, fallbackRupees: fallback },
+      'Paywall default price is missing; using the hard fallback instead of free'
+    );
+  }
+  return fallback;
+};
+
+/**
  * Resolve the configured default price (in rupees) for a known resource type.
  * Returns `undefined` when the type has no default (then we fall back to 0).
+ *
+ * A paid type NEVER returns 0 because of a missing config value: missing or
+ * invalid values are replaced by the hard default above. An explicit `0` (env
+ * or DB catalogue) still means "free".
  */
 const defaultRupeesFor = (resourceType) => {
   switch (resourceType) {
     case 'JOB_APPLICATION_CONTACT':
-      return config.paywall.jobContactRupees;
+      return safeRupees(resourceType, config.paywall.jobContactRupees, HARD_DEFAULT_RUPEES.JOB_APPLICATION_CONTACT);
     case 'LEAD_CONTACT':
-      return config.paywall.leadContactRupees;
+      return safeRupees(resourceType, config.paywall.leadContactRupees, HARD_DEFAULT_RUPEES.LEAD_CONTACT);
     case 'EMPLOYEE_LEAD_CONTACT':
-      return config.paywall.employeeLeadContactRupees;
+      return safeRupees(
+        resourceType,
+        config.paywall.employeeLeadContactRupees,
+        HARD_DEFAULT_RUPEES.EMPLOYEE_LEAD_CONTACT
+      );
     case 'FEATURED_JOB':
-      return config.paywall.featuredJobRupees;
+      return safeRupees(resourceType, config.paywall.featuredJobRupees, HARD_DEFAULT_RUPEES.FEATURED_JOB);
     case 'TRAINING_VIDEO':
-      return config.paywall.trainingVideoRupees;
+      return safeRupees(resourceType, config.paywall.trainingVideoRupees, HARD_DEFAULT_RUPEES.TRAINING_VIDEO);
     case 'JOB_POSTING':
-      return config.paywall.jobPostingRupees;
+      return safeRupees(resourceType, config.paywall.jobPostingRupees, HARD_DEFAULT_RUPEES.JOB_POSTING);
     default:
       return undefined;
   }
@@ -97,6 +136,23 @@ export const resolvePrice = async ({ resourceType, resourceId }) => {
 
   // 4️⃣ Unknown type → free
   return 0;
+};
+
+/**
+ * Whether a zero price is intentional (env set to 0, or an active DB catalogue
+ * row priced at 0) instead of the result of missing configuration.
+ *
+ * Used as a last line of defence by paywalled actions so a misconfigured price
+ * can never publish content for free by accident.
+ */
+export const isExplicitFreePrice = async (resourceType) => {
+  if (!resourceType) return false;
+
+  const product = await PaywallProduct.findOne({ code: resourceType, is_active: true }).lean();
+  if (product) return Number(product.price_paise) === 0;
+
+  const rupees = defaultRupeesFor(resourceType);
+  return Number(rupees) === 0;
 };
 
 /**
@@ -374,4 +430,4 @@ export const grantEntitlement = async ({
   }
 };
 
-export default { resolvePrice, hasAccess, unlock, grantEntitlement };
+export default { resolvePrice, isExplicitFreePrice, hasAccess, unlock, grantEntitlement };

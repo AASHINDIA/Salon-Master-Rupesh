@@ -3,7 +3,7 @@ import { v4 as uuidv4 } from 'uuid';
 import { Wallet, Transaction, LedgerEntry, Entitlement, PaywallProduct } from '../src/models/index.js';
 import MainUser from '../src/Modal/Users/User.js';
 import TrainingVideo from '../src/Modal/SuperAdmin/TraningVideos.js';
-import { resolvePrice, hasAccess, unlock } from '../src/services/paywallService.js';
+import { resolvePrice, hasAccess, unlock, isExplicitFreePrice } from '../src/services/paywallService.js';
 
 const uniqueName = (label) => `${label} ${uuidv4().slice(0, 8)}`;
 
@@ -65,6 +65,47 @@ describe('paywall service', () => {
       resourceId: makeResourceId(),
     });
     expect(price).toBe(2000);
+  });
+
+  test('resolvePrice never makes a paid resource free when config is missing', async () => {
+    // No JOB_POSTING catalogue row exists, so this must fall back to the hard
+    // default (₹99), not to 0.
+    await PaywallProduct.deleteMany({ code: 'JOB_POSTING' });
+
+    const price = await resolvePrice({ resourceType: 'JOB_POSTING' });
+    expect(price).toBe(9900);
+    await expect(isExplicitFreePrice('JOB_POSTING')).resolves.toBe(false);
+  });
+
+  test('isExplicitFreePrice only accepts an explicitly priced 0', async () => {
+    const product = await PaywallProduct.create({
+      code: 'JOB_POSTING',
+      name: 'Free job posting (explicit)',
+      price_paise: 0,
+    });
+    created.products.push(product);
+
+    await expect(isExplicitFreePrice('JOB_POSTING')).resolves.toBe(true);
+
+    await PaywallProduct.deleteOne({ _id: product._id });
+    created.products = created.products.filter((p) => String(p._id) !== String(product._id));
+
+    await expect(isExplicitFreePrice('JOB_POSTING')).resolves.toBe(false);
+  });
+
+  test('resolvePrice lets the DB catalogue override the JOB_POSTING default', async () => {
+    const product = await PaywallProduct.create({
+      code: 'JOB_POSTING',
+      name: 'Job posting override',
+      price_paise: 4900,
+    });
+    created.products.push(product);
+
+    const price = await resolvePrice({ resourceType: 'JOB_POSTING' });
+    expect(price).toBe(4900);
+
+    await PaywallProduct.deleteOne({ _id: product._id });
+    created.products = created.products.filter((p) => String(p._id) !== String(product._id));
   });
 
   test('resolvePrice lets the DB catalogue override the default', async () => {

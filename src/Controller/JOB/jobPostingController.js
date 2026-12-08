@@ -12,7 +12,7 @@ import fs from 'fs';
 import csv from 'csv-parser';
 import crypto from 'crypto';
 import { importJobPostings } from '../../services/jobPostingImport.service.js';
-import { unlock, hasAccess, resolvePrice, grantEntitlement } from '../../services/paywallService.js';
+import { unlock, hasAccess, resolvePrice, grantEntitlement, isExplicitFreePrice } from '../../services/paywallService.js';
 import {
     getSalonQuota,
     consumeFreePost
@@ -165,8 +165,26 @@ export const createJobPosting = async (req, res) => {
 
         // Resolve the posting fee from the paywall (DB catalogue → env default).
         const pricePaise = await resolvePrice({ resourceType: 'JOB_POSTING' });
+
+        // A missing/invalid price must never publish a job for free. `0` is only
+        // honoured when it is explicitly configured (env or DB catalogue row).
+        if (!Number.isInteger(pricePaise) || pricePaise < 0) {
+            return res.status(503).json({
+                success: false,
+                code: 'PRICE_NOT_CONFIGURED',
+                message: 'Job posting payment is not configured. Please contact support.'
+            });
+        }
+        if (pricePaise === 0 && !(await isExplicitFreePrice('JOB_POSTING'))) {
+            return res.status(503).json({
+                success: false,
+                code: 'PRICE_NOT_CONFIGURED',
+                message: 'Job posting price could not be resolved. Please contact support.'
+            });
+        }
+
         const now = new Date();
-        const isFree = pricePaise <= 0;
+        const isFree = pricePaise === 0;
 
         // Only whitelisted fields are copied; clients can never set payment or
         // visibility fields directly.
@@ -385,6 +403,23 @@ export const payJobPostingWithWallet = async (req, res) => {
         }
 
         const pricePaise = await resolvePrice({ resourceType: 'JOB_POSTING' });
+
+        // Never publish for free because the price could not be resolved.
+        if (!Number.isInteger(pricePaise) || pricePaise < 0) {
+            return res.status(503).json({
+                success: false,
+                code: 'PRICE_NOT_CONFIGURED',
+                message: 'Job posting payment is not configured. Please contact support.'
+            });
+        }
+        if (pricePaise === 0 && !(await isExplicitFreePrice('JOB_POSTING'))) {
+            return res.status(503).json({
+                success: false,
+                code: 'PRICE_NOT_CONFIGURED',
+                message: 'Job posting price could not be resolved. Please contact support.'
+            });
+        }
+
         const paidAt = new Date();
 
         const result = await unlock({
