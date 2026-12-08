@@ -25,6 +25,8 @@ const defaultRupeesFor = (resourceType) => {
       return config.paywall.featuredJobRupees;
     case 'TRAINING_VIDEO':
       return config.paywall.trainingVideoRupees;
+    case 'JOB_POSTING':
+      return config.paywall.jobPostingRupees;
     default:
       return undefined;
   }
@@ -132,7 +134,7 @@ export const hasAccess = async (ownerId, resourceType, resourceId) => {
  */
 const createEntitlement = async (
   session,
-  { ownerId, resourceType, resourceId, pricePaise, walletTxnId, grantedVia, expiresAt, meta }
+  { ownerId, resourceType, resourceId, pricePaise, walletTxnId, externalTxnId, grantedVia, expiresAt, meta }
 ) => {
   const doc = new Entitlement({
     owner_id: ownerId,
@@ -140,6 +142,7 @@ const createEntitlement = async (
     resource_id: String(resourceId),
     price_paise: pricePaise,
     wallet_txn_id: walletTxnId ? String(walletTxnId) : undefined,
+    external_txn_id: externalTxnId ? String(externalTxnId) : undefined,
     granted_via: grantedVia || 'WALLET',
     status: 'ACTIVE',
     expires_at: expiresAt || null,
@@ -277,7 +280,7 @@ export const unlock = async ({
       meta,
     });
     if (typeof extraOnDebit === 'function') {
-      await extraOnDebit(session, debitResult);
+      await extraOnDebit(session, { ...(debitResult || {}), entitlement: createdEntitlement });
     }
   };
 
@@ -302,4 +305,73 @@ export const unlock = async ({
   };
 };
 
-export default { resolvePrice, hasAccess, unlock };
+/**
+ * Grant an entitlement for a payment that was collected outside the wallet
+ * (e.g. a Razorpay job-posting payment).
+ *
+ * This never touches the wallet. When `session` is supplied the entitlement is
+ * written inside the caller's transaction so it commits together with the
+ * payment record and the resource activation.
+ *
+ * @returns {Promise<object>} Entitlement document
+ */
+export const grantEntitlement = async ({
+  ownerId,
+  resourceType,
+  resourceId,
+  pricePaise = 0,
+  grantedVia = 'RAZORPAY',
+  externalTxnId,
+  expiresAt = null,
+  meta = {},
+  session,
+}) => {
+  if (!ownerId) throw new AppError(400, 'ownerId is required');
+  if (!resourceType) throw new AppError(400, 'resourceType is required');
+  if (resourceId === undefined || resourceId === null || resourceId === '') {
+    throw new AppError(400, 'resourceId is required');
+  }
+
+  const findExisting = async (s) => {
+    const query = Entitlement.findOne({
+      owner_id: ownerId,
+      resource_type: resourceType,
+      resource_id: String(resourceId),
+      status: 'ACTIVE',
+    });
+    if (s) query.session(s);
+    const doc = await query.lean();
+    if (!doc) return null;
+    if (doc.expires_at && new Date(doc.expires_at) <= new Date()) return null;
+    return doc;
+  };
+
+  const existing = await findExisting(session);
+  if (existing) return existing;
+
+  const run = (s) =>
+    createEntitlement(s, {
+      ownerId,
+      resourceType,
+      resourceId,
+      pricePaise,
+      externalTxnId,
+      grantedVia,
+      expiresAt,
+      meta,
+    });
+
+  if (session) return run(session);
+
+  try {
+    return await withTransaction(run);
+  } catch (error) {
+    if (isDuplicateKeyError(error)) {
+      const again = await findExisting(undefined);
+      if (again) return again;
+    }
+    throw error;
+  }
+};
+
+export default { resolvePrice, hasAccess, unlock, grantEntitlement };

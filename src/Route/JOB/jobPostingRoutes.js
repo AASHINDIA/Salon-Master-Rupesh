@@ -12,7 +12,12 @@ import {
     getCandidateRequests,
     getSuggestedCandidates,
     bulkUploadJobPostings,
-    featureJobPosting
+    featureJobPosting,
+    getJobPostingPaymentStatus,
+    payJobPostingWithWallet,
+    createJobPostingPaymentOrder,
+    verifyJobPostingPayment,
+    jobPostingPaymentWebhook
 } from '../../Controller/JOB/jobPostingController.js';
 import { protect, roleCheck, authorizeDomain } from '../../Middlewares/authMiddleware/auth.js';
 import upload from '../../Middlewares/Uploadcsv/Uploadcsv.js';
@@ -21,6 +26,9 @@ const router = express.Router();
 
 // Get all job postings (with pagination, search, and filters)
 router.get('/', getAllJobPostings);
+
+// Razorpay webhook (public, signature verified inside the controller)
+router.post('/payment/webhook', jobPostingPaymentWebhook);
 
 
 
@@ -31,12 +39,19 @@ router.use(protect);
 router.get('/getJobRequestsForCandidate', getJobRequestsForCandidate);
 router.get('/getRequestedCandidatesForSalon', getRequestedCandidatesForSalon);
 
-// Create a new job posting
-router.post('/', createJobPosting);
+// Create a new job posting (hidden until its posting fee is paid)
+router.post('/', protect, authorizeDomain('salon') , createJobPosting);
+
+// Job posting paywall: status, wallet payment, direct Razorpay payment.
+router.get('/:id/payment', protect, authorizeDomain('salon'), getJobPostingPaymentStatus);
+router.post('/:id/payment/wallet', protect, authorizeDomain('salon'), payJobPostingWithWallet);
+router.post('/:id/payment/order', protect, authorizeDomain('salon'), createJobPostingPaymentOrder);
+router.post('/:id/payment/verify', protect, authorizeDomain('salon'), verifyJobPostingPayment);
 
 // Bulk upload jobs for the logged-in salon
 router.post(
     '/bulk-upload',
+    protect,
     authorizeDomain('salon'),
     upload.single('file'),
     bulkUploadJobPostings

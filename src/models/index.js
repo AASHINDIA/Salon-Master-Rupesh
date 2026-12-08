@@ -3,6 +3,7 @@ export { Wallet } from './Wallet.js';
 export { Transaction } from './Transaction.js';
 export { LedgerEntry } from './LedgerEntry.js';
 export { PaymentOrder } from './PaymentOrder.js';
+export { JobPostingPayment } from './JobPostingPayment.js';
 export { WebhookEvent } from './WebhookEvent.js';
 export { Outbox } from './Outbox.js';
 export { NotificationLog } from './NotificationLog.js';

@@ -558,6 +558,18 @@ export const buildJobPostingData = async (row, salon, caches, warnings, options 
         data.interview_details = truncate(toStr(row.interview_details), 200);
     }
 
+    // Bulk uploads (owner CSV / admin import) are not charged. Mark them as
+    // paid so the public paywall filter keeps showing them.
+    data.payment_status = 'PAID';
+    data.posted_at = data.posted_date || new Date();
+    data.payment = {
+        method: 'FREE',
+        amount_paise: 0,
+        currency: 'INR',
+        status: 'PAID',
+        paid_at: data.posted_at,
+    };
+
     return { data, skillsCreated: created };
 };
 

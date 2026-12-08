@@ -47,6 +47,12 @@ const products = [
     description: 'Fallback only — each video uses its own price/plan when set.',
     price_paise: rupeesToPaise(config.paywall.trainingVideoRupees),
   },
+  {
+    code: 'JOB_POSTING',
+    name: 'Job posting fee',
+    description: 'Publishes one job posting to candidates.',
+    price_paise: rupeesToPaise(config.paywall.jobPostingRupees),
+  },
 ];
 
 const run = async () => {

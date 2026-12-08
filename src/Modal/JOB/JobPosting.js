@@ -140,7 +140,49 @@ const jobPostingSchema = new mongoose.Schema({
     featured_price_paise: {
         type: Number,
         default: null
-    }
+    },
+    // ---------------------------------------------------------------------
+    // Posting paywall
+    // ---------------------------------------------------------------------
+    // A job is only visible to candidates after its posting fee is paid.
+    // `PENDING` documents are private drafts that the owning salon can see.
+    payment_status: {
+        type: String,
+        enum: ['PENDING', 'PAID', 'FAILED', 'REFUNDED', 'WAIVED'],
+        default: 'PENDING',
+        index: true
+    },
+    // Snapshot of the successful payment (latest one wins). Full attempts are
+    // kept in the `JobPostingPayment` collection for auditing.
+    payment: {
+        method: {
+            type: String,
+            enum: ['WALLET', 'RAZORPAY', 'FREE', 'ADMIN', 'LEGACY'],
+            default: null
+        },
+        amount_paise: { type: Number, default: 0, min: 0 },
+        currency: { type: String, default: 'INR' },
+        status: { type: String, default: 'PENDING' },
+        paid_at: { type: Date, default: null },
+        entitlement_id: { type: mongoose.Schema.Types.ObjectId, ref: 'Entitlement', default: null },
+        wallet_id: { type: mongoose.Schema.Types.ObjectId, ref: 'WalletAccount', default: null },
+        wallet_txn_id: { type: String, default: null },
+        wallet_balance_after: { type: Number, default: null },
+        razorpay_order_id: { type: String, default: null },
+        razorpay_payment_id: { type: String, default: null },
+        receipt: { type: String, default: null }
+    },
+    // Set only when the posting fee is paid, so public listings can sort by it.
+    posted_at: { type: Date, default: null },
+    // A paid job may be edited a limited number of times (default: once).
+    updates_used: { type: Number, default: 0, min: 0 },
+    max_updates: { type: Number, default: 1, min: 0 },
+    // Snapshot of what changed on the one allowed edit.
+    edit_history: [{
+        changed_at: { type: Date, default: Date.now },
+        changed_fields: { type: [String], default: [] },
+        before: { type: mongoose.Schema.Types.Mixed, default: {} }
+    }]
 }, {
     timestamps: true
 });
@@ -152,6 +194,8 @@ jobPostingSchema.index({ gender_preference: 1 });
 jobPostingSchema.index({ location: 1 });
 jobPostingSchema.index({ is_active: 1 });
 jobPostingSchema.index({ is_featured: 1, featured_until: 1 });
+jobPostingSchema.index({ payment_status: 1, is_active: 1 });
+jobPostingSchema.index({ posted_at: -1 });
 
 const JobPosting = mongoose.model('JobPosting', jobPostingSchema);
 

@@ -23,8 +23,9 @@ export const config = {
    
   },
   razorpay: {
-    keyId: process.env.RAZORPAY_KEY_ID,
-    keySecret: process.env.RAZORPAY_KEY_SECRET,
+    // Accept both naming conventions used across the codebase/env files.
+    keyId: process.env.RAZORPAY_KEY_ID || process.env.RAZORPAY_API_KEY,
+    keySecret: process.env.RAZORPAY_KEY_SECRET || process.env.RAZORPAY_API_SECRET,
     webhookSecret: process.env.RAZORPAY_WEBHOOK_SECRET,
   },
   wallet: {
@@ -49,7 +50,15 @@ export const config = {
     employeeLeadContactRupees: readRupees(process.env.PAYWALL_EMPLOYEE_LEAD_CONTACT_RUPEES, 20, 0, 5000),
     featuredJobRupees: readRupees(process.env.PAYWALL_FEATURED_JOB_RUPEES, 199, 0, 50000),
     trainingVideoRupees: readRupees(process.env.PAYWALL_TRAINING_VIDEO_RUPEES, 299, 0, 50000),
+    jobPostingRupees: readRupees(process.env.PAYWALL_JOB_POSTING_RUPEES, 99, 0, 50000),
     featuredJobDays: 30,
+    // How many times a paid job may be edited (0 = never).
+    jobPostingEditLimit: (() => {
+      const raw = process.env.PAYWALL_JOB_POSTING_EDIT_LIMIT;
+      if (raw === undefined || raw === '') return 1;
+      const parsed = parseInt(raw, 10);
+      return Number.isFinite(parsed) ? Math.max(0, parsed) : 1;
+    })(),
   },
   email: {
     host: process.env.EMAIL_HOST,

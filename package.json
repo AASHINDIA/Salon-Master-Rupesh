@@ -18,6 +18,7 @@
     "docs:watch": "node --watch scripts/generate-docs.js",
     "docs:fix-headers": "node scripts/generate-docs.js --fix-headers",
     "migrate:wallet-indexes": "node scripts/migrate-wallet-indexes.js",
+    "migrate:job-posting-payments": "node scripts/backfill-job-posting-payments.js",
     "seed:paywall": "node scripts/seed-paywall-products.js"
   },
   "dependencies": {

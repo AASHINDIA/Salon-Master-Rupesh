@@ -14,9 +14,11 @@ const EntitlementSchema = new Schema(
     resource_id: { type: String, required: true, trim: true },
     price_paise: { type: Number, required: true, min: 0, default: 0 },
     wallet_txn_id: { type: String },
+    // Gateway payment id (e.g. Razorpay `pay_xxx`) for direct payments.
+    external_txn_id: { type: String },
     granted_via: {
       type: String,
-      enum: ['WALLET', 'HIRED', 'FREE', 'ADMIN', 'PREMIUM'],
+      enum: ['WALLET', 'RAZORPAY', 'HIRED', 'FREE', 'ADMIN', 'PREMIUM'],
       default: 'WALLET',
     },
     status: {
