@@ -59,6 +59,14 @@ export const config = {
       const parsed = parseInt(raw, 10);
       return Number.isFinite(parsed) ? Math.max(0, parsed) : 1;
     })(),
+    // Free job posts granted to every salon each month. 0 means "always paid";
+    // admins can override this per salon at runtime.
+    jobPostingFreeLimit: (() => {
+      const raw = process.env.PAYWALL_JOB_POSTING_FREE_LIMIT;
+      if (raw === undefined || raw === '') return 0;
+      const parsed = parseInt(raw, 10);
+      return Number.isFinite(parsed) ? Math.max(0, parsed) : 0;
+    })(),
   },
   email: {
     host: process.env.EMAIL_HOST,

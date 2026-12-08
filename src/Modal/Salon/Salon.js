@@ -1,4 +1,5 @@
 import mongoose from 'mongoose';
+import { config } from '../../Config/index.js';
 
 const salonSchema = new mongoose.Schema({
   identification_number: {
@@ -243,6 +244,31 @@ const salonSchema = new mongoose.Schema({
     type: mongoose.Schema.Types.ObjectId,
     ref: 'User',
     required: true
+  },
+  // Monthly free job-posting allowance. The salon may publish up to
+  // `free_limit` jobs per calendar month without paying; after that every job
+  // uses the paid paywall flow. `free_limit` defaults to the configured value
+  // (0 = always paid) and can be overridden per salon by an admin.
+  job_posting_quota: {
+    free_limit: {
+      type: Number,
+      default: () => config.paywall.jobPostingFreeLimit,
+      min: 0
+    },
+    free_used: {
+      type: Number,
+      default: 0,
+      min: 0
+    },
+    // First day (UTC) of the month the `free_used` counter belongs to.
+    period_start: {
+      type: Date,
+      default: null
+    },
+    updated_at: {
+      type: Date,
+      default: null
+    }
   },
 }, {
   timestamps: true // Adds createdAt and updatedAt fields

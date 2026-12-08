@@ -13,8 +13,10 @@ import {
     getSuggestedCandidates,
     bulkUploadJobPostings,
     featureJobPosting,
+    getJobPostingQuota,
     getJobPostingPaymentStatus,
     payJobPostingWithWallet,
+    payJobPostingWithFreePost,
     createJobPostingPaymentOrder,
     verifyJobPostingPayment,
     jobPostingPaymentWebhook
@@ -39,11 +41,15 @@ router.use(protect);
 router.get('/getJobRequestsForCandidate', getJobRequestsForCandidate);
 router.get('/getRequestedCandidatesForSalon', getRequestedCandidatesForSalon);
 
+// Monthly free-post allowance (must be declared before GET /:id).
+router.get('/quota', protect, authorizeDomain('salon'), getJobPostingQuota);
+
 // Create a new job posting (hidden until its posting fee is paid)
 router.post('/', protect, authorizeDomain('salon') , createJobPosting);
 
-// Job posting paywall: status, wallet payment, direct Razorpay payment.
+// Job posting paywall: status, free post, wallet payment, direct Razorpay payment.
 router.get('/:id/payment', protect, authorizeDomain('salon'), getJobPostingPaymentStatus);
+router.post('/:id/payment/free', protect, authorizeDomain('salon'), payJobPostingWithFreePost);
 router.post('/:id/payment/wallet', protect, authorizeDomain('salon'), payJobPostingWithWallet);
 router.post('/:id/payment/order', protect, authorizeDomain('salon'), createJobPostingPaymentOrder);
 router.post('/:id/payment/verify', protect, authorizeDomain('salon'), verifyJobPostingPayment);

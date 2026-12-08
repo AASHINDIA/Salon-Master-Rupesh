@@ -33,6 +33,7 @@ import docsRoutes from './docs/routes.js';
 import monitoringRoutes from './monitoring/routes.js';
 import paywallRoutes from './modules/paywall/routes.js';
 import paywallAdminRoutes from './modules/paywall/admin/routes.js';
+import jobPostQuotaAdminRoutes from './modules/jobpost/admin/routes.js';
 
 // ---------------------------
 // Route definitions
@@ -170,6 +171,7 @@ app.use('/api/v1/transactions', transactionRoutes);
 app.use('/api/v1/notifications', notificationRoutes);
 app.use('/api/v1/admin', walletAdminRoutes);
 app.use('/api/v1/admin/paywall', paywallAdminRoutes);
+app.use('/api/v1/admin/jobpost-quotas', jobPostQuotaAdminRoutes);
 app.use('/api/v1/paywall', paywallRoutes);
 
 // ---------------------------

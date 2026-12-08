@@ -4,6 +4,9 @@ import User from '../Modal/Users/User.js';
 import Salon from '../Modal/Salon/Salon.js';
 import JobPosting from '../Modal/JOB/JobPosting.js';
 import Skill from '../Modal/skill/skill.js';
+import { JobPostingPayment } from '../models/index.js';
+import { resolvePrice } from './paywallService.js';
+import { consumeFreePost, refundFreePost, quotaSnapshot } from './jobPostingQuota.service.js';
 
 const JOB_TITLES = [
     'Hair Stylist',
@@ -558,18 +561,8 @@ export const buildJobPostingData = async (row, salon, caches, warnings, options 
         data.interview_details = truncate(toStr(row.interview_details), 200);
     }
 
-    // Bulk uploads (owner CSV / admin import) are not charged. Mark them as
-    // paid so the public paywall filter keeps showing them.
-    data.payment_status = 'PAID';
-    data.posted_at = data.posted_date || new Date();
-    data.payment = {
-        method: 'FREE',
-        amount_paise: 0,
-        currency: 'INR',
-        status: 'PAID',
-        paid_at: data.posted_at,
-    };
-
+    // Payment/visibility fields are applied by `importJobPostings`, which knows
+    // whether the import is quota-aware (owner CSV) or free (admin/internal).
     return { data, skillsCreated: created };
 };
 
@@ -582,6 +575,22 @@ const isDuplicateJob = async (data) =>
         is_active: true,
     });
 
+const freePaymentFields = (paidAt) => ({
+    method: 'FREE',
+    amount_paise: 0,
+    currency: 'INR',
+    status: 'PAID',
+    paid_at: paidAt,
+});
+
+const pendingPaymentFields = (amountPaise) => ({
+    method: null,
+    amount_paise: Number(amountPaise) || 0,
+    currency: 'INR',
+    status: 'PENDING',
+    paid_at: null,
+});
+
 export const importJobPostings = async (rows, options = {}) => {
     const summary = {
         count: 0,
@@ -591,6 +600,12 @@ export const importJobPostings = async (rows, options = {}) => {
         salonsReused: 0,
         usersCreated: 0,
         skillsCreated: 0,
+        // Owner CSV uploads consume the monthly free allowance; anything beyond
+        // it is imported as an unpaid draft awaiting payment.
+        quotaMode: options.quotaMode === 'consume' ? 'consume' : 'free',
+        freePostsUsed: 0,
+        pendingPayment: 0,
+        pendingJobIds: [],
         errors: [],
         warnings: [],
     };
@@ -602,6 +617,11 @@ export const importJobPostings = async (rows, options = {}) => {
 
     const createdSalonIds = new Set();
     const reusedSalonIds = new Set();
+
+    const quotaMode = summary.quotaMode;
+    const dryRunQuotaUsed = new Map();
+    // Resolve the posting price once per import, not once per row.
+    let resolvedPostingPrice = null;
 
     for (let index = 0; index < rows.length; index += 1) {
         const row = rows[index] || {};
@@ -647,9 +667,82 @@ export const importJobPostings = async (rows, options = {}) => {
                 continue;
             }
 
+            if (quotaMode === 'consume' && resolvedPostingPrice === null) {
+                resolvedPostingPrice = await resolvePrice({ resourceType: 'JOB_POSTING' });
+            }
+            const pricePaise = quotaMode === 'consume' ? resolvedPostingPrice : 0;
+
+            let paymentOutcome = 'FREE';
+            let consumedFreePost = false;
+
+            if (quotaMode === 'consume') {
+                if (options.dryRun) {
+                    const snapshot = quotaSnapshot(resolved.salon.job_posting_quota);
+                    const key = String(resolved.salon._id);
+                    const used = dryRunQuotaUsed.has(key) ? dryRunQuotaUsed.get(key) : snapshot.free_used;
+                    if (snapshot.free_limit - used > 0) {
+                        dryRunQuotaUsed.set(key, used + 1);
+                    } else {
+                        paymentOutcome = 'PENDING';
+                    }
+                } else {
+                    try {
+                        await consumeFreePost(resolved.salon._id);
+                        consumedFreePost = true;
+                    } catch (error) {
+                        if (error?.data?.code === 'FREE_QUOTA_EXHAUSTED') {
+                            paymentOutcome = 'PENDING';
+                        } else {
+                            throw error;
+                        }
+                    }
+                }
+            }
+
+            if (paymentOutcome === 'FREE') {
+                data.payment_status = 'PAID';
+                data.is_active = options.quotaMode === 'consume' ? true : data.is_active !== false;
+                data.posted_at = data.posted_date || new Date();
+                data.payment = freePaymentFields(data.posted_at);
+            } else {
+                // Unpaid draft: hidden until the salon pays or uses a free post.
+                data.payment_status = 'PENDING';
+                data.is_active = false;
+                data.posted_at = null;
+                data.payment = pendingPaymentFields(pricePaise);
+            }
+
             if (!options.dryRun) {
                 const job = new JobPosting(data);
-                await job.save();
+                try {
+                    await job.save();
+                } catch (error) {
+                    // Never leak a free post if the insert fails.
+                    if (consumedFreePost) await refundFreePost(resolved.salon._id).catch(() => {});
+                    throw error;
+                }
+
+                if (consumedFreePost) {
+                    summary.freePostsUsed += 1;
+                    await JobPostingPayment.create({
+                        job_id: job._id,
+                        salon_id: resolved.salon._id,
+                        owner_id: resolved.salon.user_id,
+                        method: 'FREE',
+                        amount_paise: 0,
+                        currency: 'INR',
+                        status: 'PAID',
+                        paid_at: job.posted_at || new Date(),
+                    }).catch(() => {});
+                }
+
+                if (paymentOutcome === 'PENDING') {
+                    summary.pendingPayment += 1;
+                    summary.pendingJobIds.push(job._id);
+                }
+            } else {
+                if (paymentOutcome === 'PENDING') summary.pendingPayment += 1;
+                if (paymentOutcome === 'FREE' && quotaMode === 'consume') summary.freePostsUsed += 1;
             }
 
             summary.count += 1;

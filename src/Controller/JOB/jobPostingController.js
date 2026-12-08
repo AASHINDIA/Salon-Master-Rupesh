@@ -13,6 +13,10 @@ import csv from 'csv-parser';
 import crypto from 'crypto';
 import { importJobPostings } from '../../services/jobPostingImport.service.js';
 import { unlock, hasAccess, resolvePrice, grantEntitlement } from '../../services/paywallService.js';
+import {
+    getSalonQuota,
+    consumeFreePost
+} from '../../services/jobPostingQuota.service.js';
 import { config } from '../../Config/index.js';
 import { razorpay } from '../../Config/razorpay.js';
 import { Wallet, JobPostingPayment } from '../../models/index.js';
@@ -226,6 +230,7 @@ export const createJobPosting = async (req, res) => {
                                 payment_status: 'PAID',
                                 is_active: true,
                                 posted_at: now,
+                                posted_date: now,
                                 payment: details
                             }
                         }
@@ -238,13 +243,33 @@ export const createJobPosting = async (req, res) => {
         const populatedJob = await JobPosting.findById(jobPosting._id)
             .populate("required_skills");
 
+        // Free posts are never charged. When the salon still has free posts it
+        // can choose between using one and paying the fee.
+        const quota = await getSalonQuota(salon._id);
+        const canUseFreePost = !isFree && quota.free_remaining > 0;
+
+        let message = 'Job posting created.';
+        if (isFree) {
+            message = 'Job posting created successfully';
+        } else if (canUseFreePost) {
+            message = `Job posting created. You have ${quota.free_remaining} free post(s) this month — use one or pay the fee to publish.`;
+        } else {
+            message = 'Job posting created. Pay the posting fee to publish it.';
+        }
+
         res.status(201).json({
             success: true,
-            message: isFree
-                ? 'Job posting created successfully'
-                : 'Job posting created. Pay the posting fee to publish it.',
+            message,
             data: populatedJob,
-            payment: paymentOptions(populatedJob, pricePaise)
+            payment: {
+                ...paymentOptions(populatedJob, pricePaise),
+                options: {
+                    use_free: canUseFreePost,
+                    pay_wallet: true,
+                    pay_razorpay: true
+                }
+            },
+            quota
         });
 
     } catch (error) {
@@ -269,8 +294,33 @@ const sendPaywallError = (res, error, fallbackMessage) => {
     return res.status(status).json({
         success: false,
         message: status >= 500 ? fallbackMessage : error.message,
+        ...(error?.data?.code ? { code: error.data.code } : {}),
         ...(status >= 500 ? { error: error.message } : {})
     });
+};
+
+// GET /api/v1/jobpost/quota — the salon's monthly free-post allowance.
+export const getJobPostingQuota = async (req, res) => {
+    try {
+        const salon = await Salon.findOne({ user_id: req.user._id }).select('_id').lean();
+        if (!salon) return res.status(404).json({ success: false, message: 'Salon not found' });
+
+        const [quota, pricePaise] = await Promise.all([
+            getSalonQuota(salon._id),
+            resolvePrice({ resourceType: 'JOB_POSTING' })
+        ]);
+
+        return res.status(200).json({
+            success: true,
+            data: {
+                ...quota,
+                price_paise: pricePaise,
+                currency: 'INR'
+            }
+        });
+    } catch (error) {
+        return sendPaywallError(res, error, 'Error fetching job posting quota');
+    }
 };
 
 // GET /api/v1/jobpost/:id/payment — where the salon sees the fee and status.
@@ -287,9 +337,10 @@ export const getJobPostingPaymentStatus = async (req, res) => {
             ? Number(job.payment?.amount_paise) || 0
             : resolvedPrice;
 
-        const [wallet, attempts] = await Promise.all([
+        const [wallet, attempts, quota] = await Promise.all([
             Wallet.findOne({ userId: salon.user_id }).lean(),
-            JobPostingPayment.find({ job_id: job._id }).sort({ createdAt: -1 }).limit(20).lean()
+            JobPostingPayment.find({ job_id: job._id }).sort({ createdAt: -1 }).limit(20).lean(),
+            getSalonQuota(salon._id)
         ]);
 
         res.status(200).json({
@@ -302,6 +353,8 @@ export const getJobPostingPaymentStatus = async (req, res) => {
                 price_paise: pricePaise,
                 currency: 'INR',
                 methods: ['WALLET', 'RAZORPAY'],
+                can_use_free_post: !isPaidJob(job) && quota.free_remaining > 0,
+                quota,
                 wallet_balance_paise: wallet?.balance ?? 0,
                 attempts
             }
@@ -419,6 +472,112 @@ export const payJobPostingWithWallet = async (req, res) => {
         });
     } catch (error) {
         return sendPaywallError(res, error, 'Error paying for job posting');
+    }
+};
+
+// POST /api/v1/jobpost/:id/payment/free — spend one monthly free post.
+export const payJobPostingWithFreePost = async (req, res) => {
+    try {
+        const salon = await Salon.findOne({ user_id: req.user._id });
+        if (!salon) return res.status(404).json({ success: false, message: 'Salon not found' });
+
+        const job = await JobPosting.findOne({ _id: req.params.id, salon_id: salon._id });
+        if (!job) return res.status(404).json({ success: false, message: 'Job not found or not authorized' });
+
+        const respondPaid = async (message) => {
+            const populated = await JobPosting.findById(job._id).populate('required_skills');
+            const quota = await getSalonQuota(salon._id);
+            return res.status(200).json({
+                success: true,
+                alreadyPaid: true,
+                message,
+                data: populated,
+                payment: paymentOptions(populated, populated?.payment?.amount_paise || 0),
+                quota
+            });
+        };
+
+        if (isPaidJob(job)) {
+            return respondPaid('Job posting is already published');
+        }
+
+        const paidAt = new Date();
+        let alreadyPaid = false;
+
+        await withTransaction(async (session) => {
+            // Re-read inside the transaction so a concurrent publish makes this
+            // a no-op instead of consuming a second free post.
+            const current = await JobPosting.findOne({
+                _id: job._id,
+                salon_id: salon._id
+            }).session(session).lean();
+
+            if (!current) throw new AppError(404, 'Job not found or not authorized');
+            if (isPaidJob(current)) {
+                alreadyPaid = true;
+                return;
+            }
+
+            // Throws 409 FREE_QUOTA_EXHAUSTED when the monthly allowance is used.
+            await consumeFreePost(salon._id, session);
+
+            const entitlement = await grantEntitlement({
+                session,
+                ownerId: salon.user_id,
+                resourceType: 'JOB_POSTING',
+                resourceId: job._id,
+                pricePaise: 0,
+                grantedVia: 'FREE',
+                meta: { jobId: String(job._id), source: 'job_posting_free_quota' }
+            });
+
+            await createPaymentRecord({
+                job_id: job._id,
+                salon_id: salon._id,
+                owner_id: salon.user_id,
+                method: 'FREE',
+                amount_paise: 0,
+                currency: 'INR',
+                status: 'PAID',
+                entitlement_id: entitlement?._id || null,
+                paid_at: paidAt
+            }, session);
+
+            await JobPosting.updateOne(
+                { _id: job._id, payment_status: { $ne: 'PAID' } },
+                {
+                    $set: {
+                        payment_status: 'PAID',
+                        is_active: true,
+                        posted_at: paidAt,
+                        posted_date: paidAt,
+                        payment: {
+                            method: 'FREE',
+                            amount_paise: 0,
+                            currency: 'INR',
+                            status: 'PAID',
+                            paid_at: paidAt,
+                            entitlement_id: entitlement?._id || null
+                        }
+                    }
+                }
+            ).session(session);
+        });
+
+        if (alreadyPaid) return respondPaid('Job posting is already published');
+
+        const populated = await JobPosting.findById(job._id).populate('required_skills');
+        const quota = await getSalonQuota(salon._id);
+
+        return res.status(200).json({
+            success: true,
+            message: 'Free job post used. Your job is now live.',
+            data: populated,
+            payment: paymentOptions(populated, 0),
+            quota
+        });
+    } catch (error) {
+        return sendPaywallError(res, error, 'Error using free job post');
     }
 };
 
@@ -773,6 +932,9 @@ export const bulkUploadJobPostings = async (req, res) => {
         const summary = await importJobPostings(rows, {
             forcedSalon: salon,
             source: 'owner-csv',
+            // Each row uses one monthly free post if available; the rest become
+            // unpaid drafts that must be paid before they go live.
+            quotaMode: 'consume',
         });
 
         if (summary.jobsCreated === 0 && summary.errors.length > 0) {
@@ -783,9 +945,13 @@ export const bulkUploadJobPostings = async (req, res) => {
             });
         }
 
+        const message = summary.pendingPayment > 0
+            ? `${summary.jobsCreated - summary.pendingPayment} job posting(s) published; ${summary.pendingPayment} draft(s) need payment before they go live.`
+            : 'Job postings uploaded successfully';
+
         return res.status(200).json({
             success: true,
-            message: 'Job postings uploaded successfully',
+            message,
             ...summary,
         });
     } catch (error) {

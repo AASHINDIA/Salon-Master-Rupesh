@@ -80,5 +80,35 @@ export const getProductsGroupedByUser = async (req, res) => {
 
 
 
+export const getProductsById = async (req, res) => {
+  try {
+    const { pid } = req.params;
+
+    const product = await Product.findById(pid)
+      .populate({ path: 'UserId', select: 'name email' })
+      .populate({ path: 'category', select: 'name' });
+
+    if (!product) {
+      return res.status(404).json({
+        success: false,
+        message: 'Product not found'
+      });
+    }
+
+    res.status(200).json({
+      success: true,
+      data: product
+    });
+  }
+  catch (error) {
+    console.error('Error fetching product by ID:', error);
+    res.status(500).json({
+      success: false,
+      message: 'Server Error',
+      error: error.message
+    });
+  }
+};
+
 
 
