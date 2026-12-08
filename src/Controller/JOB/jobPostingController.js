@@ -165,7 +165,7 @@ export const createJobPosting = async (req, res) => {
 
         // Resolve the posting fee from the paywall (DB catalogue → env default).
         const pricePaise = await resolvePrice({ resourceType: 'JOB_POSTING' });
-
+        console.log(`Resolved job posting price: ${pricePaise} paise for salon ${salon._id}`);
         // A missing/invalid price must never publish a job for free. `0` is only
         // honoured when it is explicitly configured (env or DB catalogue row).
         if (!Number.isInteger(pricePaise) || pricePaise < 0) {
