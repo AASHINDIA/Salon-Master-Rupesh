@@ -121,7 +121,7 @@ export const createFranchiseList = async (req, res) => {
         const fail = (message) => res.status(400).json({ success: false, message });
 
         // ---------- required fields ----------
-        const required = { fullName, idDetails, phoneNumber, shopName, status, heading };
+        const required = { fullName , phoneNumber, shopName, status, heading };
         const missing = Object.entries(required)
             .filter(([, v]) => isBlank(v))
             .map(([k]) => k);
