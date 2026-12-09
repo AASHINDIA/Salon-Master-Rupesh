@@ -519,7 +519,7 @@ export const getPublicFranchiseListings = async (Model, req, res) => {
             state,
             country,
             page = 1,
-            limit = 10,
+            limit = 50,
             sort = "latest",    // latest | old
         } = req.query;
 
@@ -530,8 +530,8 @@ export const getPublicFranchiseListings = async (Model, req, res) => {
 
         // 🔹 Show only ACTIVE + NON-EXPIRED listings
         const now = new Date();
-        // filter.status = "active";
-        // filter.expiredAt = { $gte: now };
+        filter.status = "active";
+        filter.expiredAt = { $gte: now };
 
 
 
