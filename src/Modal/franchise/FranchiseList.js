@@ -14,8 +14,7 @@ const FranchiseListSchema = new mongoose.Schema(
         },
         idDetails: {
             type: String,
-            required: true,
-            trim: true,
+        
         },
         phoneNumber: {
             type: String,

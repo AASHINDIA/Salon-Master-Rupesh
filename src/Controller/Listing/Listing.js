@@ -34,7 +34,7 @@ export const createTraningList = async (req, res) => {
         } = req.body;
 
         // Validate required fields
-        if (!fullName || !idDetails || !phoneNumber  || !shopName || !status || !heading ) {
+        if (!fullName || !phoneNumber  || !shopName || !status || !heading ) {
             return res.status(400).json({
                 success: false,
                 message: "Required fields are missing or terms not accepted",
