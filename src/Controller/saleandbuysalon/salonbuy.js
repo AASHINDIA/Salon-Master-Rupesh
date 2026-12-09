@@ -319,7 +319,7 @@ export const createSellerListing = async (req, res) => {
         } = req.body;
 
         // Validate required fields
-        if (!fullName  || !phoneNumber  || !shopName || !heading || !termsAccepted) {
+        if (!fullName  || !phoneNumber  || !shopName || !heading ) {
             return res.status(400).json({
                 success: false,
                 message: "Required fields are missing or terms not accepted",
