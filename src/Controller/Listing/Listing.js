@@ -94,10 +94,11 @@ export const createTraningList = async (req, res) => {
     }
 };
 
+
+
 export const createFranchiseList = async (req, res) => {
     try {
         const userId = req.user.id;
-
         const {
             fullName,
             idDetails,
@@ -115,136 +116,66 @@ export const createFranchiseList = async (req, res) => {
             termsAccepted,
         } = req.body;
 
-        // ---------- helpers ----------
-        const isBlank = (v) => v === undefined || v === null || (typeof v === "string" && !v.trim());
-        const clean = (v) => (typeof v === "string" ? v.trim() : v);
-        const fail = (message) => res.status(400).json({ success: false, message });
-
-        // ---------- required fields ----------
-        const required = { fullName , phoneNumber, shopName, status, heading };
-        const missing = Object.entries(required)
-            .filter(([, v]) => isBlank(v))
-            .map(([k]) => k);
-
-        if (missing.length) {
-            return fail(`Missing required fields: ${missing.join(", ")}`);
+        // Validate required fields
+        if (!fullName  || !phoneNumber  || !shopName || !status || !heading ) {
+            return res.status(400).json({
+                success: false,
+                message: "Required fields are missing or terms not accepted",
+            });
         }
 
-        // ---------- terms (multipart sends "true" as a string) ----------
-        const accepted = termsAccepted === true || termsAccepted === "true";
-        if (!accepted) {
-            return fail("You must accept the terms and conditions");
-        }
 
-        // ---------- enums ----------
+
+
         if (!["active", "inactive"].includes(status)) {
-            return fail("status must be 'active' or 'inactive'");
+            return res.status(400).json({ success: false, message: "status must be 'active' or 'inactive'" });
         }
 
-        // Change these values to match your schema's enum
-        const visibility = contactVisibility || "public";
-        if (!["public", "private"].includes(visibility)) {
-            return fail("contactVisibility must be 'public' or 'private'");
-        }
-
-        // ---------- format checks ----------
-        const phone = String(phoneNumber).trim();
-        if (!/^\+?[0-9\s-]{7,15}$/.test(phone)) {
-            return fail("Invalid phone number");
-        }
-
-        if (!isBlank(email) && !/^\S+@\S+\.\S+$/.test(String(email).trim())) {
-            return fail("Invalid email address");
-        }
-
-        // ---------- length limits ----------
-        if (String(heading).trim().length > 150) {
-            return fail("heading must be 150 characters or less");
-        }
-        if (!isBlank(short_description) && String(short_description).trim().length > 300) {
-            return fail("short_description must be 300 characters or less");
-        }
-        if (!isBlank(description) && String(description).trim().length > 5000) {
-            return fail("description must be 5000 characters or less");
-        }
-
-        // ---------- advertisementDetails (may arrive as JSON string) ----------
-        let adDetails = advertisementDetails;
-        if (typeof adDetails === "string" && adDetails.trim()) {
-            try {
-                adDetails = JSON.parse(adDetails);
-            } catch {
-                return fail("advertisementDetails must be valid JSON");
+        // Upload advertisement images if provided
+        let advertisementImages = [];
+        if (req.files && req.files.length > 0) {
+            for (let file of req.files) {
+                const uploadResult = await uploadToCloudinary(file.buffer, "seller-listings");
+                advertisementImages.push(uploadResult.secure_url);
             }
         }
 
-        // ---------- image validation ----------
-        const MAX_IMAGES = 10;
-        const files = req.files || [];
-
-        if (files.length > MAX_IMAGES) {
-            return fail(`You can upload a maximum of ${MAX_IMAGES} images`);
-        }
-        for (const file of files) {
-            if (!file.mimetype?.startsWith("image/")) {
-                return fail(`Invalid file type: ${file.originalname}. Only images are allowed`);
-            }
-        }
-
-        // ---------- upload images (in parallel) ----------
-        const advertisementImages = await Promise.all(
-            files.map(async (file) => {
-                const result = await uploadToCloudinary(file.buffer, "seller-listings");
-                return result.secure_url;
-            })
-        );
-
-        // ---------- create listing ----------
+        // Create new listing
         const newListing = new FranchiseList({
             userId,
-            fullName: clean(fullName),
-            idDetails: clean(idDetails),
-            phoneNumber: phone,
-            email: isBlank(email) ? undefined : String(email).trim().toLowerCase(),
-            shopName: clean(shopName),
+            fullName,
+            idDetails,
+            phoneNumber,
+            email,
+            shopName,
             status,
-            heading: clean(heading),
-            description: clean(description),
-            short_description: clean(short_description),
-            address: clean(address),
-            country: clean(country),
-            contactVisibility: visibility,
-            advertisementDetails: adDetails,
+            heading,
+            description,
+            short_description,
+            address,
+            country,
+            contactVisibility: contactVisibility || 'public',
+            advertisementDetails,
             advertisementImages,
-            termsAccepted: accepted,
+            termsAccepted,
         });
 
         await newListing.save();
 
         return res.status(201).json({
             success: true,
-            message: "Franchise listing created successfully",
+            message: "Seller listing created successfully",
             data: newListing,
         });
     } catch (error) {
-        console.error("Error in createFranchiseList:", error);
-
-        // Mongoose schema validation errors -> 400
-        if (error.name === "ValidationError") {
-            return res.status(400).json({
-                success: false,
-                message: Object.values(error.errors).map((e) => e.message).join(", "),
-            });
-        }
-
+        console.error("Error in createSellerListing:", error);
         return res.status(500).json({
             success: false,
             message: "Server error",
-            ...(process.env.NODE_ENV !== "production" && { error: error.message }),
+            error: error.message,
         });
     }
 };
-
 
 // creating and Updating Profile of Listers
 
