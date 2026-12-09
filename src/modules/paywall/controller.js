@@ -1,4 +1,11 @@
 import { hasAccess, resolvePrice, unlock } from '../../services/paywallService.js';
+import {
+  EMPLOYEE_PROFILE_CONTACT,
+  SALON_PROFILE_CONTACT,
+  employeeProfileExists,
+  salonProfileExists,
+  getEmployeeAccess,
+} from '../../services/profileAccess.service.js';
 import { Entitlement } from '../../models/index.js';
 import { AppError } from '../../core/errorHandler.js';
 import { config } from '../../Config/index.js';
@@ -15,6 +22,8 @@ const UNLOCKABLE_TYPES = new Set([
   'TRAINING_VIDEO',
   'LEAD_CONTACT',
   'EMPLOYEE_LEAD_CONTACT',
+  'EMPLOYEE_PROFILE_CONTACT',
+  'SALON_PROFILE_CONTACT',
   'FEATURED_JOB',
 ]);
 
@@ -87,6 +96,24 @@ const assertCanUnlock = async (req, resourceType, resourceId) => {
     const exists = await EmployeeLeads.exists({ _id: resourceId });
     if (!exists) throw new AppError(404, 'Employee lead not found');
   }
+
+  if (resourceType === EMPLOYEE_PROFILE_CONTACT) {
+    const salon = await Salon.findOne({ user_id: userId }).select('_id').lean();
+    if (!salon) throw new AppError(403, 'Salon account required to unlock employee profiles');
+
+    const exists = await employeeProfileExists(resourceId);
+    if (!exists) throw new AppError(404, 'Employee profile not found');
+  }
+
+  if (resourceType === SALON_PROFILE_CONTACT) {
+    if (!(await salonProfileExists(resourceId))) throw new AppError(404, 'Salon not found');
+
+    const salon = await Salon.findById(resourceId).select('user_id').lean();
+    if (!salon) throw new AppError(404, 'Salon not found');
+    if (String(salon.user_id) === String(userId)) {
+      throw new AppError(409, 'You already have access to your own salon contact');
+    }
+  }
 };
 
 /**
@@ -115,11 +142,13 @@ export const getPrice = async (req, res) => {
     }
 
     const pricePaise = await resolvePrice({ resourceType, resourceId });
-    const alreadyUnlocked = await hasAccess(userId, resourceType, resourceId);
+    const alreadyUnlocked = resourceType === EMPLOYEE_PROFILE_CONTACT
+      ? (await getEmployeeAccess({ viewerId: userId, candidateId: resourceId })).isUnlocked
+      : Boolean(await hasAccess(userId, resourceType, resourceId));
 
     return res.json({
       success: true,
-      data: { resourceType, resourceId, price_paise: pricePaise, is_unlocked: Boolean(alreadyUnlocked) },
+      data: { resourceType, resourceId, price_paise: pricePaise, is_unlocked: alreadyUnlocked },
     });
   } catch (error) {
     return sendError(res, error);
@@ -151,12 +180,27 @@ export const unlockResource = async (req, res) => {
 
     await assertCanUnlock(req, resourceType, resourceId);
 
-    const existing = await hasAccess(ownerId, resourceType, resourceId);
-    if (existing) {
+    // `EMPLOYEE_PROFILE_CONTACT` also honours legacy per-application
+    // entitlements, so a salon that already paid is never charged twice.
+    const existing = resourceType === EMPLOYEE_PROFILE_CONTACT
+      ? await getEmployeeAccess({ viewerId: ownerId, candidateId: resourceId })
+      : null;
+
+    if (existing?.isUnlocked) {
       return res.status(409).json({
         success: false,
         error: { code: 409, message: 'Resource already unlocked' },
       });
+    }
+
+    if (!existing) {
+      const alreadyUnlocked = await hasAccess(ownerId, resourceType, resourceId);
+      if (alreadyUnlocked) {
+        return res.status(409).json({
+          success: false,
+          error: { code: 409, message: 'Resource already unlocked' },
+        });
+      }
     }
 
     let expiresAt = null;

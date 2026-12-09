@@ -67,6 +67,20 @@ describe('paywall service', () => {
     expect(price).toBe(2000);
   });
 
+  test('resolvePrice supports employee and salon profile contact types', async () => {
+    const employeePrice = await resolvePrice({
+      resourceType: 'EMPLOYEE_PROFILE_CONTACT',
+      resourceId: makeResourceId(),
+    });
+    const salonPrice = await resolvePrice({
+      resourceType: 'SALON_PROFILE_CONTACT',
+      resourceId: makeResourceId(),
+    });
+
+    expect(employeePrice).toBe(2000);
+    expect(salonPrice).toBe(2000);
+  });
+
   test('resolvePrice never makes a paid resource free when config is missing', async () => {
     // No JOB_POSTING catalogue row exists, so this must fall back to the hard
     // default (₹99), not to 0.
@@ -200,6 +214,41 @@ describe('paywall service', () => {
     expect(entitlement.price_paise).toBe(2000);
     expect(entitlement.granted_via).toBe('WALLET');
     expect(entitlement.wallet_txn_id).toBeTruthy();
+  });
+
+  test('employee profile unlock writes an entitlement, transaction and ledger entry', async () => {
+    const account = track(await makeUser('Paywall Profile', 10000));
+    const candidateId = makeResourceId();
+
+    const result = await unlock({
+      ownerId: account.user._id,
+      resourceType: 'EMPLOYEE_PROFILE_CONTACT',
+      resourceId: candidateId,
+      meta: { salonId: makeResourceId(), source: 'test' },
+    });
+
+    expect(result.is_unlocked).toBe(true);
+    expect(result.amount).toBe(2000);
+
+    const wallet = await Wallet.findById(account.wallet._id);
+    expect(wallet.balance).toBe(8000);
+
+    const entitlement = await Entitlement.findOne({
+      owner_id: account.user._id,
+      resource_type: 'EMPLOYEE_PROFILE_CONTACT',
+      resource_id: candidateId,
+    });
+    expect(entitlement).toBeTruthy();
+    expect(entitlement.price_paise).toBe(2000);
+    expect(entitlement.wallet_txn_id).toBeTruthy();
+
+    const ledger = await LedgerEntry.findOne({ txnId: entitlement.wallet_txn_id }).lean();
+    expect(ledger).toBeTruthy();
+    expect(ledger.balanceAfter).toBe(8000);
+
+    const txn = await Transaction.findOne({ txnId: entitlement.wallet_txn_id }).lean();
+    expect(txn).toBeTruthy();
+    expect(txn.amount).toBe(2000);
   });
 
   test('unlocking the same resource twice never charges twice', async () => {

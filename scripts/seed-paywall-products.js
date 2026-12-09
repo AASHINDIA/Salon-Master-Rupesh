@@ -36,6 +36,18 @@ const products = [
     price_paise: rupeesToPaise(config.paywall.employeeLeadContactRupees),
   },
   {
+    code: 'EMPLOYEE_PROFILE_CONTACT',
+    name: 'Employee profile contact unlock',
+    description: 'Reveals phone, email and social links for one employee profile.',
+    price_paise: rupeesToPaise(config.paywall.employeeLeadContactRupees),
+  },
+  {
+    code: 'SALON_PROFILE_CONTACT',
+    name: 'Salon profile contact unlock',
+    description: 'Reveals phone, email and social links for one salon profile.',
+    price_paise: rupeesToPaise(config.paywall.employeeLeadContactRupees),
+  },
+  {
     code: 'FEATURED_JOB',
     name: 'Featured job posting',
     description: `Pins a job above organic listings for ${config.paywall.featuredJobDays} days.`,

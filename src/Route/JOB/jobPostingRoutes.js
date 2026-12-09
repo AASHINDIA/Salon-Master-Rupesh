@@ -19,15 +19,17 @@ import {
     payJobPostingWithFreePost,
     createJobPostingPaymentOrder,
     verifyJobPostingPayment,
-    jobPostingPaymentWebhook
+    jobPostingPaymentWebhook,
+    unlockCandidateContact,
+    unlockJobSalonContact
 } from '../../Controller/JOB/jobPostingController.js';
-import { protect, roleCheck, authorizeDomain } from '../../Middlewares/authMiddleware/auth.js';
+import { protect, roleCheck, authorizeDomain, optionalAuth } from '../../Middlewares/authMiddleware/auth.js';
 import upload from '../../Middlewares/Uploadcsv/Uploadcsv.js';
 
 const router = express.Router();
 
 // Get all job postings (with pagination, search, and filters)
-router.get('/', getAllJobPostings);
+router.get('/', optionalAuth, getAllJobPostings);
 
 // Razorpay webhook (public, signature verified inside the controller)
 router.post('/payment/webhook', jobPostingPaymentWebhook);
@@ -40,6 +42,10 @@ router.use(protect);
 
 router.get('/getJobRequestsForCandidate', getJobRequestsForCandidate);
 router.get('/getRequestedCandidatesForSalon', getRequestedCandidatesForSalon);
+
+// Profile contact paywall: unlock an employee / salon profile once.
+router.post('/candidates/:candidateId/unlock', protect, unlockCandidateContact);
+router.post('/:id/unlock-contact', protect, unlockJobSalonContact);
 
 // Monthly free-post allowance (must be declared before GET /:id).
 router.get('/quota', protect, authorizeDomain('salon'), getJobPostingQuota);

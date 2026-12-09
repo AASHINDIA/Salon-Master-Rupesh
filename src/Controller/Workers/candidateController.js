@@ -4,6 +4,15 @@
 import { uploadToCloudinary } from '../../Utils/imageUpload.js';
 import mongoose from 'mongoose';
 import Candidate from '../../Modal/Candidate/Candidate.js'
+import { maskName } from '../../Utils/maskContact.js';
+import { resolvePrice } from '../../services/paywallService.js';
+import {
+    EMPLOYEE_PROFILE_CONTACT,
+    getEmployeeAccess,
+    buildContactLock,
+    shapeContact,
+    unlockEndpointForEmployee,
+} from '../../services/profileAccess.service.js';
 // Generate unique name like wo232
 const generateUniqueName = () => {
     const letters = 'abcdefghijklmnopqrstuvwxyz';
@@ -295,24 +304,7 @@ export const saveCandidateProfile = async (req, res) => {
 
 
 
-// Reuse your masking helpers
-const maskNumber = (number) => {
-    if (!number) return "";
-    const str = number.toString();
-    if (str.length <= 4) return "*".repeat(str.length);
-    const last4 = str.slice(-4);
-    return "*".repeat(str.length - 4) + last4;
-};
-
-const maskName = (name) => {
-    if (!name) return "";
-    if (name.length <= 2) return name[0] + "*"; // short names
-    const firstLetter = name[0];
-    const lastLetter = name.length > 2 ? name[name.length - 1] : "";
-    const middleMask = "*".repeat(name.length - 2);
-    return `${firstLetter}${middleMask}${lastLetter}`;
-};
-
+// Masking is provided by src/Utils/maskContact.js (maskName / maskPhone).
 export const getAllCandidates = async (req, res) => {
     try {
         let {
@@ -359,18 +351,49 @@ export const getAllCandidates = async (req, res) => {
 
         // Fetch candidates
         let candidates = await Candidate.find(query)
-            .select("name address skills expected_salary contact_no") // only required fields
+            .select("name address skills expected_salary contact_no portfolio_links")
             .populate("skills", "name")
             .sort(sortOptions)
             .skip((page - 1) * limit)
             .limit(limit);
 
-        // Mask name & contact
-        candidates = candidates.map(c => ({
-            ...c._doc,
-            name: c.name,
-            contact_no: c.contact_no
-        }));
+        const viewerId = req.user?._id || null;
+        const pricePaise = await resolvePrice({ resourceType: EMPLOYEE_PROFILE_CONTACT });
+
+        // Mask name & contact until the viewer unlocks each employee profile.
+        candidates = await Promise.all(
+            candidates.map(async (c) => {
+                const access = viewerId
+                    ? await getEmployeeAccess({ viewerId, candidateId: c._id })
+                    : { isUnlocked: false, entitlement: null };
+
+                const lock = await buildContactLock({
+                    resourceType: EMPLOYEE_PROFILE_CONTACT,
+                    resourceId: c._id,
+                    isUnlocked: access.isUnlocked,
+                    unlockEndpoint: unlockEndpointForEmployee(c._id),
+                    pricePaise: access.isUnlocked ? 0 : pricePaise,
+                });
+
+                const contact = shapeContact({
+                    isUnlocked: access.isUnlocked,
+                    phone: c.contact_no,
+                    email: c.email,
+                    socialLinks: c.portfolio_links,
+                });
+
+                return {
+                    ...c._doc,
+                    name: access.isUnlocked ? (c.name || "") : maskName(c.name),
+                    contact_no: contact.phone,
+                    email: contact.email,
+                    social_links: contact.social_links,
+                    portfolio_links: contact.social_links,
+                    is_unlocked: access.isUnlocked,
+                    ...lock,
+                };
+            })
+        );
 
         // Count total
         const totalCandidates = await Candidate.countDocuments(query);

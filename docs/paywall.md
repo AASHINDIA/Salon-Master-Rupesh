@@ -304,10 +304,11 @@ router.post('/jobpost/:id/feature', protect, async (req, res) => {
 | Resource type | `JOB_APPLICATION_CONTACT` |
 | Resource ID | `JobApplication._id` |
 | Price | ₹20 (`PAYWALL_JOB_CONTACT_RUPEES`) |
-| Free bypass | Applicant status `Hired` → `granted_via: 'HIRED'` |
+| Free bypass | None — the old `Hired` auto-unlock was removed; hiring never reveals contacts |
 | Unlock reveals | `Candidate.contact_no`, `User.email`, `Candidate.portfolio_links` |
-| Endpoint | `POST /api/v1/jobapp/applications/:id/unlock` |
+| Endpoint | `POST /api/v1/jobapp/applications/:id/unlock` (delegates to `EMPLOYEE_PROFILE_CONTACT`) |
 | Masking | `maskPhone`, `maskEmail`, `maskName`, `maskSocialLinks` |
+| Legacy | Existing `JOB_APPLICATION_CONTACT` entitlements still count as an employee-profile unlock |
 
 ### Training Video
 
@@ -368,6 +369,36 @@ costs the same whichever payment method the user chooses.
 | Endpoint | `POST /api/v1/leadsdata/employee-leads/:id/unlock` |
 | Masking | `phone` masked until the viewer unlocks that lead |
 
+### Employee Profile Contact
+
+| | |
+|---|---|
+| Resource type | `EMPLOYEE_PROFILE_CONTACT` |
+| Resource ID | `Candidate._id` (premium) or `Emp._id` (dummy/legacy) |
+| Price | ₹20 (`PAYWALL_EMPLOYEE_LEAD_CONTACT_RUPEES` / `EMPLOYEE_PROFILE_CONTACT` catalogue row) |
+| Free bypass | None — accepting an application or hiring does **not** reveal contacts |
+| Endpoint | `POST /api/v1/jobpost/candidates/:candidateId/unlock` |
+| Also unlocks via | `POST /api/v1/jobapp/applications/:applicationId/unlock` |
+| Masking | `phone`, `email`, `social_links` masked until the salon unlocks the profile once |
+| Legacy | Existing `JOB_APPLICATION_CONTACT` entitlements still count as an unlock |
+
+One payment covers every request/application from that employee to the same
+salon. `GET /api/v1/jobpost/candidates/:id/unlock`-style unlock metadata is
+returned with `is_unlocked`, `unlock_price_paise`, `unlock_endpoint` and
+`locked_fields`.
+
+### Salon Profile Contact
+
+| | |
+|---|---|
+| Resource type | `SALON_PROFILE_CONTACT` |
+| Resource ID | `Salon._id` |
+| Price | ₹20 (`PAYWALL_EMPLOYEE_LEAD_CONTACT_RUPEES` / `SALON_PROFILE_CONTACT` catalogue row) |
+| Free bypass | Owner sees own contact; otherwise none |
+| Endpoint | `POST /api/v1/salon/:salonId/unlock-contact` |
+| Also unlocks via | `POST /api/v1/jobpost/:id/unlock-contact` |
+| Masking | Salon `phone`, `email`, `social_links` masked for employee viewers until unlocked |
+
 ### Featured Job
 
 | | |
@@ -404,9 +435,11 @@ POST /api/v1/paywall/unlock
 ```
 
 The generic endpoint whitelists resource types and enforces ownership for
-`JOB_APPLICATION_CONTACT` and `FEATURED_JOB` (the salon must own the
-application/job). Leads and training videos are marketplace content any
-authenticated user may buy. Already-unlocked resources return `409`.
+`JOB_APPLICATION_CONTACT`, `FEATURED_JOB`, `EMPLOYEE_PROFILE_CONTACT` and
+`SALON_PROFILE_CONTACT` (the viewer must be a salon to unlock an employee
+profile, and the resource must exist). Leads and training videos are
+marketplace content any authenticated user may buy. Already-unlocked resources
+return `409`.
 
 ### List Entitlements
 
@@ -475,6 +508,23 @@ const display = maskContact({
   socialLinks: candidate.portfolio_links
 }, { visible: hasEntitlement });  // visible=true after unlock
 ```
+
+### Contact-exposing endpoints covered by the profile paywall
+
+| Surface | Endpoint(s) | Masked when locked |
+|---|---|---|
+| Public job list | `GET /api/v1/show/getjob`, `GET /api/v1/jobpost` | Salon name, phone, email, social links, contact person |
+| Public job detail | `GET /api/v1/show/getjob/:jobId`, `GET /api/v1/jobpost/:id` | Same as above |
+| Recommended jobs | `GET /api/v1/jobpost/recommended` | Same as above |
+| Candidate listings | `GET /api/v1/show/getcandidates`, `GET /api/v1/candidate/getallcandidates`, `GET /api/v1/getEmployees` | Employee name, phone, email, social links |
+| Matching engine | `GET /api/v1/jobandworker/job/:jobId/workers`, `GET /api/v1/jobandworker/worker/:candidateId/jobs`, `GET /api/v1/jobandworker/getAllJobDetailsBySalon/:salonId` | Both sides |
+| Job requests | `GET /api/v1/jobpost/getJobRequestsForCandidate`, `GET /api/v1/jobpost/getRequestedCandidatesForSalon`, `GET /api/v1/jobpost/getCandidateRequests` | Both sides |
+| Applications | `GET /api/v1/jobapp/jobs/:jobId/applications`, `GET /api/v1/jobapp/my-applications` | Both sides |
+| Salon directory | `GET /api/v1/salon/getallsalon`, `GET /api/v1/salon/:salonId` | Salon name, phone, email, social links |
+| Public user profile | `GET /api/v1/trakingroute/:userId/profile` | Contact fields (owner/admin exempt) |
+
+Every one of these returns `is_unlocked`, `unlock_price_paise`, `unlock_endpoint`
+(where the resource exists) and `locked_fields` so the client can render a paywall.
 
 ---
 

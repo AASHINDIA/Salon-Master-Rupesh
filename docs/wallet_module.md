@@ -637,7 +637,9 @@ curl -X POST "https://api.example.com/api/v1/leadsdata/salon-leads/<leadId>/unlo
 
 | Feature | Resource Type | Unlock Endpoint | Price Source | Free Bypass |
 |---------|--------------|-----------------|--------------|-------------|
-| Job applicant contact | `JOB_APPLICATION_CONTACT` | `POST /jobapp/applications/:id/unlock` | `PAYWALL_JOB_CONTACT_RUPEES` (default ₹20) | Applicant status = `Hired` (auto-unlock) |
+| Job applicant contact (legacy) | `JOB_APPLICATION_CONTACT` | `POST /jobapp/applications/:id/unlock` | `PAYWALL_JOB_CONTACT_RUPEES` (default ₹20) | None — legacy entitlements are honoured, but hiring never auto-unlocks |
+| Employee profile contact | `EMPLOYEE_PROFILE_CONTACT` | `POST /jobpost/candidates/:candidateId/unlock` | `PAYWALL_EMPLOYEE_LEAD_CONTACT_RUPEES` (default ₹20) | None |
+| Salon profile contact | `SALON_PROFILE_CONTACT` | `POST /salon/:salonId/unlock-contact` | `PAYWALL_EMPLOYEE_LEAD_CONTACT_RUPEES` (default ₹20) | Salon owner viewing own profile |
 | Training video | `TRAINING_VIDEO` | `POST /paymentroute/payments/wallet` | Video-wise `video.price` → discounted `Plan.price` → catalogue/env fallback | Free video, premium plan, admin |
 | Salon lead contact | `LEAD_CONTACT` | `POST /leadsdata/salon-leads/:id/unlock` | `PAYWALL_LEAD_CONTACT_RUPEES` (default ₹20) | None |
 | Employee lead contact | `EMPLOYEE_LEAD_CONTACT` | `POST /leadsdata/employee-leads/:id/unlock` | `PAYWALL_EMPLOYEE_LEAD_CONTACT_RUPEES` (default ₹20) | None |

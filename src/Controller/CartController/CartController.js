@@ -82,7 +82,7 @@ export const AddintoCart = async (req, res) => {
                 { name: product.name, quantity: finalQuantity },
                 { name: company.name, email: company.email, address: company.address },
                 companyEmailToSend,            // company email
-                process.env.SUPER_ADMIN      // super admin email
+                process.env.SUPER_ADMIN_EMAIL      // super admin email
             );
         } catch (emailError) {
             console.error("Error sending cart emails:", emailError);

@@ -19,6 +19,9 @@ const HARD_DEFAULT_RUPEES = {
   JOB_APPLICATION_CONTACT: 20,
   LEAD_CONTACT: 20,
   EMPLOYEE_LEAD_CONTACT: 20,
+  // Profile-level contact paywalls share the employee lead-contact price.
+  EMPLOYEE_PROFILE_CONTACT: 20,
+  SALON_PROFILE_CONTACT: 20,
   FEATURED_JOB: 199,
   TRAINING_VIDEO: 299,
   JOB_POSTING: 99,
@@ -59,6 +62,13 @@ const defaultRupeesFor = (resourceType) => {
         resourceType,
         config.paywall.employeeLeadContactRupees,
         HARD_DEFAULT_RUPEES.EMPLOYEE_LEAD_CONTACT
+      );
+    case 'EMPLOYEE_PROFILE_CONTACT':
+    case 'SALON_PROFILE_CONTACT':
+      return safeRupees(
+        resourceType,
+        config.paywall.employeeLeadContactRupees,
+        HARD_DEFAULT_RUPEES.EMPLOYEE_PROFILE_CONTACT
       );
     case 'FEATURED_JOB':
       return safeRupees(resourceType, config.paywall.featuredJobRupees, HARD_DEFAULT_RUPEES.FEATURED_JOB);

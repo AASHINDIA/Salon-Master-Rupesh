@@ -3,8 +3,19 @@ import JobPosting from '../../Modal/JOB/JobPosting.js';
 import JobApplication from '../../Modal/JOB/JobApplication.js';
 import Salon from '../../Modal/Salon/Salon.js';
 import mongoose from 'mongoose';
-import { maskPhone, maskEmail, maskName as maskNameUtil, maskSocialLinks } from '../../Utils/maskContact.js';
-import { unlock, hasAccess, resolvePrice } from '../../services/paywallService.js';
+import { maskName as maskNameUtil } from '../../Utils/maskContact.js';
+import { resolvePrice } from '../../services/paywallService.js';
+import {
+    EMPLOYEE_PROFILE_CONTACT,
+    SALON_PROFILE_CONTACT,
+    getEmployeeAccess,
+    getSalonAccess,
+    buildContactLock,
+    shapeContact,
+    unlockEmployeeProfile,
+    unlockEndpointForEmployee,
+    unlockEndpointForSalon,
+} from '../../services/profileAccess.service.js';
 // Apply for Job
 export const applyForJob = async (req, res) => {
     const session = await mongoose.startSession();
@@ -80,7 +91,6 @@ export const applyForJob = async (req, res) => {
 
 // Get Applications for Job (Salon View)
 // Get Job Applications (Salon View)
-const maskNumber = (number) => maskPhone(number);
 const maskName = maskNameUtil;
 
 // ---------------- Salon View ----------------
@@ -118,34 +128,48 @@ export const getJobApplications = async (req, res) => {
         // Price is the same for every application of this type (the catalogue
         // and env default are global), so resolve it once instead of per row.
         const defaultUnlockPricePaise = await resolvePrice({
-            resourceType: 'JOB_APPLICATION_CONTACT',
+            resourceType: EMPLOYEE_PROFILE_CONTACT,
         });
 
-        // Mask contact details unless the applicant is Hired or the salon has
-        // paid to unlock this application. Phone + email + social links are
-        // revealed together by a single entitlement.
+        // Mask contact details until the salon has paid to unlock the employee
+        // profile. A legacy per-application entitlement is still honoured.
+        // Hiring does NOT reveal contacts for free.
         const applications = await Promise.all(
             rawApplications.map(async (app) => {
                 const candidate = app.candidate_id;
-                const isHired = app.status === "Hired";
 
-                const entitlement = isHired
-                    ? null
-                    : await hasAccess(salon.user_id, 'JOB_APPLICATION_CONTACT', app._id);
-                const reveal = isHired || Boolean(entitlement);
+                const access = candidate?._id
+                    ? await getEmployeeAccess({ viewerId: salon.user_id, candidateId: candidate._id })
+                    : { isUnlocked: false, entitlement: null };
+                const reveal = access.isUnlocked;
 
                 const email = candidate?.user_id?.email || "";
-
                 const portfolioLinks = Array.isArray(candidate?.portfolio_links)
                     ? candidate.portfolio_links
                     : [];
 
+                const contact = shapeContact({
+                    isUnlocked: reveal,
+                    phone: candidate?.contact_no,
+                    email,
+                    socialLinks: portfolioLinks,
+                });
+
+                const lock = await buildContactLock({
+                    resourceType: EMPLOYEE_PROFILE_CONTACT,
+                    resourceId: candidate?._id,
+                    isUnlocked: reveal,
+                    unlockEndpoint: candidate?._id ? unlockEndpointForEmployee(candidate._id) : null,
+                    pricePaise: reveal ? 0 : defaultUnlockPricePaise,
+                });
+
                 return {
                     _id: app._id,
+                    candidate_id: candidate?._id,
                     candidate_name: reveal ? (candidate?.name || "") : maskName(candidate?.name),
-                    whatsapp_number: reveal ? (candidate?.contact_no || "") : maskNumber(candidate?.contact_no),
-                    email: reveal ? email : maskEmail(email),
-                    social_links: reveal ? portfolioLinks : maskSocialLinks(portfolioLinks),
+                    whatsapp_number: contact.phone,
+                    email: contact.email,
+                    social_links: contact.social_links,
                     gender: candidate?.gender || "",
                     skills: candidate?.skills || [],
                     experience: candidate?.experience || 0,
@@ -154,9 +178,8 @@ export const getJobApplications = async (req, res) => {
                     status: app.status,
                     application_date: app.application_date,
                     skill_match_score: app.skill_match_score,
-                    is_unlocked: reveal,
-                    unlocked_via: isHired ? 'HIRED' : (entitlement?.granted_via || null),
-                    unlock_price_paise: reveal ? 0 : defaultUnlockPricePaise,
+                    unlocked_via: access.entitlement?.granted_via || null,
+                    ...lock,
                 };
             })
         );
@@ -194,29 +217,61 @@ export const getMyApplications = async (req, res) => {
                 select: 'job_title location salary_range',
                 populate: {
                     path: 'salon_id',
-                    select: 'salon_name whatsapp_number brand_name image_path'
+                    select: 'salon_name whatsapp_number contact_number email brand_name image_path instagram_link facebook_link youtube_link'
                 }
             })
             .sort({ application_date: -1 });
 
-        // Mask salon data unless Hired
-        applications = applications.map(app => {
-            const salon = app.job_id?.salon_id;
-            const isHired = app.status === "Hired";
+        const pricePaise = await resolvePrice({ resourceType: SALON_PROFILE_CONTACT });
 
-            return {
-                _id: app._id,
-                job_title: app.job_id?.job_title || "",
-                location: app.job_id?.location || "",
-                salary_range: app.job_id?.salary_range || "",
-                salon_name: isHired ? salon?.salon_name : maskName(salon?.salon_name),
-                salon_whatsapp: isHired ? salon?.whatsapp_number : maskNumber(salon?.whatsapp_number),
-                brand_name: salon?.brand_name || "",
-                image_path: salon?.image_path || "",
-                status: app.status,
-                application_date: app.application_date,
-            };
-        });
+        // Salon contact details stay masked until the employee unlocks the
+        // salon profile. Hiring does NOT reveal them for free.
+        applications = await Promise.all(
+            applications.map(async (app) => {
+                const salon = app.job_id?.salon_id;
+                const salonId = salon?._id || salon || null;
+
+                const access = salonId
+                    ? await getSalonAccess({ viewerId: req.user._id, salonId })
+                    : { isUnlocked: false, entitlement: null };
+
+                const lock = await buildContactLock({
+                    resourceType: SALON_PROFILE_CONTACT,
+                    resourceId: salonId || 'unknown',
+                    isUnlocked: access.isUnlocked,
+                    unlockEndpoint: salonId ? unlockEndpointForSalon(salonId) : null,
+                    pricePaise: access.isUnlocked ? 0 : pricePaise,
+                });
+
+                const contact = shapeContact({
+                    isUnlocked: access.isUnlocked,
+                    phone: salon?.contact_number || salon?.whatsapp_number,
+                    email: salon?.email,
+                    socialLinks: [
+                        salon?.instagram_link && { platform: 'instagram', url: salon.instagram_link },
+                        salon?.facebook_link && { platform: 'facebook', url: salon.facebook_link },
+                        salon?.youtube_link && { platform: 'youtube', url: salon.youtube_link },
+                    ].filter(Boolean),
+                });
+
+                return {
+                    _id: app._id,
+                    job_title: app.job_id?.job_title || "",
+                    location: app.job_id?.location || "",
+                    salary_range: app.job_id?.salary_range || "",
+                    salon_id: salonId,
+                    salon_name: access.isUnlocked ? (salon?.salon_name || "") : maskName(salon?.salon_name),
+                    salon_whatsapp: contact.phone,
+                    salon_email: contact.email,
+                    salon_social_links: contact.social_links,
+                    brand_name: salon?.brand_name || "",
+                    image_path: salon?.image_path || "",
+                    status: app.status,
+                    application_date: app.application_date,
+                    ...lock,
+                };
+            })
+        );
 
         res.status(200).json({
             success: true,
@@ -252,30 +307,40 @@ export const updateApplicationStatus = async (req, res) => {
             { status: req.body.status },
             { new: true }
         )
-            .populate('candidate_id', 'name contact_no')
+            .populate('candidate_id', 'name contact_no email portfolio_links')
             .populate('job_id', 'job_title');
 
         if (!application) {
             return res.status(404).json({ success: false, message: 'Application not found or not authorized' });
         }
 
-        // Hiring a candidate unlocks their contact details for free.
-        if (req.body.status === 'Hired') {
-            try {
-                await unlock({
-                    ownerId: salon.user_id,
-                    resourceType: 'JOB_APPLICATION_CONTACT',
-                    resourceId: application._id,
-                    grantedVia: 'HIRED',
-                    pricePaise: 0,
-                    meta: { applicationId: String(application._id), jobId: String(application.job_id?._id || application.job_id) },
-                });
-            } catch (error) {
-                console.error('Hired auto-unlock failed:', error.message);
-            }
+        // Status changes never reveal contact details. The salon must pay to
+        // unlock the employee profile even after hiring.
+        const data = application.toObject();
+        const candidate = data.candidate_id;
+        const access = candidate?._id
+            ? await getEmployeeAccess({ viewerId: salon.user_id, candidateId: candidate._id })
+            : { isUnlocked: false, entitlement: null };
+
+        if (candidate && typeof candidate === 'object') {
+            const contact = shapeContact({
+                isUnlocked: access.isUnlocked,
+                phone: candidate.contact_no,
+                email: candidate.email,
+                socialLinks: candidate.portfolio_links,
+            });
+            data.candidate_id = {
+                ...candidate,
+                name: maskName(candidate.name),
+                contact_no: contact.phone,
+                email: contact.email,
+                social_links: contact.social_links,
+                portfolio_links: contact.social_links,
+                is_unlocked: access.isUnlocked,
+            };
         }
 
-        res.status(200).json({ success: true, data: application });
+        res.status(200).json({ success: true, data });
     } catch (error) {
         res.status(500).json({
             success: false,
@@ -314,14 +379,38 @@ export const scheduleInterview = async (req, res) => {
             },
             { new: true }
         )
-            .populate('candidate_id', 'name contact_no')
+            .populate('candidate_id', 'name contact_no email portfolio_links')
             .populate('job_id', 'job_title');
 
         if (!application) {
             return res.status(404).json({ success: false, message: 'Application not found or not authorized' });
         }
 
-        res.status(200).json({ success: true, data: application });
+        const data = application.toObject();
+        const candidate = data.candidate_id;
+        const access = candidate?._id
+            ? await getEmployeeAccess({ viewerId: salon.user_id, candidateId: candidate._id })
+            : { isUnlocked: false, entitlement: null };
+
+        if (candidate && typeof candidate === 'object') {
+            const contact = shapeContact({
+                isUnlocked: access.isUnlocked,
+                phone: candidate.contact_no,
+                email: candidate.email,
+                socialLinks: candidate.portfolio_links,
+            });
+            data.candidate_id = {
+                ...candidate,
+                name: access.isUnlocked ? (candidate.name || '') : maskName(candidate.name),
+                contact_no: contact.phone,
+                email: contact.email,
+                social_links: contact.social_links,
+                portfolio_links: contact.social_links,
+                is_unlocked: access.isUnlocked,
+            };
+        }
+
+        res.status(200).json({ success: true, data });
     } catch (error) {
         res.status(500).json({
             success: false,
@@ -350,22 +439,37 @@ export const unlockApplicationContact = async (req, res) => {
             return res.status(404).json({ success: false, message: 'Application not found or not authorized' });
         }
 
-        // Already unlocked? Return 409 without charging again.
-        const alreadyUnlocked = await hasAccess(salon.user_id, 'JOB_APPLICATION_CONTACT', application._id);
-        if (alreadyUnlocked) {
+        const candidateId = application.candidate_id?._id || application.candidate_id;
+        if (!candidateId) {
+            return res.status(404).json({ success: false, message: 'Candidate profile not found' });
+        }
+
+        // Already unlocked (either this profile or a legacy application
+        // entitlement)? Return 409 without charging again.
+        const alreadyUnlocked = await getEmployeeAccess({
+            viewerId: salon.user_id,
+            candidateId,
+        });
+        if (alreadyUnlocked.isUnlocked) {
             return res.status(409).json({
                 success: false,
                 error: { code: 409, message: 'Contact already unlocked' }
             });
         }
 
-        const pricePaise = await resolvePrice({ resourceType: 'JOB_APPLICATION_CONTACT', resourceId: application._id });
+        const pricePaise = await resolvePrice({
+            resourceType: EMPLOYEE_PROFILE_CONTACT,
+            resourceId: candidateId,
+        });
 
-        const result = await unlock({
-            ownerId: salon.user_id,
-            resourceType: 'JOB_APPLICATION_CONTACT',
-            resourceId: application._id,
-            meta: { applicationId: String(application._id) },
+        const result = await unlockEmployeeProfile({
+            viewerId: salon.user_id,
+            candidateId,
+            meta: {
+                applicationId: String(application._id),
+                jobId: String(application.job_id?._id || application.job_id),
+                source: 'job_application_unlock',
+            },
         });
 
         return res.json({
@@ -373,7 +477,10 @@ export const unlockApplicationContact = async (req, res) => {
             data: {
                 ...result,
                 is_unlocked: true,
-                unlock_price_paise: pricePaise
+                entitlement_id: result.entitlement?._id || null,
+                wallet_txn_id: result.entitlement?.wallet_txn_id || result.transaction?.txnId || null,
+                wallet_balance_paise: result.wallet?.balance ?? null,
+                unlock_price_paise: pricePaise,
             }
         });
     } catch (error) {

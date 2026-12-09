@@ -2,6 +2,23 @@ import Salon from '../../Modal/Salon/Salon.js';
 import { uploadToCloudinary } from '../../Utils/imageUpload.js';
 import { ensureOwnerMember } from '../../services/ownershipService.js';
 import mongoose from 'mongoose';
+import { maskName, maskPhone } from '../../Utils/maskContact.js';
+import { resolvePrice } from '../../services/paywallService.js';
+import {
+    SALON_PROFILE_CONTACT,
+    getSalonAccess,
+    buildContactLock,
+    shapeContact,
+    unlockEndpointForSalon,
+    unlockSalonProfile,
+} from '../../services/profileAccess.service.js';
+
+const salonSocialLinks = (salon = {}) =>
+    [
+        salon.instagram_link && { platform: 'instagram', url: salon.instagram_link },
+        salon.facebook_link && { platform: 'facebook', url: salon.facebook_link },
+        salon.youtube_link && { platform: 'youtube', url: salon.youtube_link },
+    ].filter(Boolean);
 
 // Generate unique name for salon (e.g., "sl123")
 const generateUniqueSalonName = () => {
@@ -181,23 +198,7 @@ export const saveSalonProfile = async (req, res) => {
 };
 
 // getAllSalon.js
-// Reuse masking helpers
-const maskNumber = (number) => {
-    if (!number) return "";
-    const str = number.toString();
-    if (str.length <= 4) return "*".repeat(str.length);
-    const last4 = str.slice(-4);
-    return "*".repeat(str.length - 4) + last4;
-};
-
-const maskName = (name) => {
-    if (!name) return "";
-    if (name.length <= 2) return name[0] + "*";
-    const firstLetter = name[0];
-    const lastLetter = name.length > 2 ? name[name.length - 1] : "";
-    const middleMask = "*".repeat(name.length - 2);
-    return `${firstLetter}${middleMask}${lastLetter}`;
-};
+// Masking helpers are provided by src/Utils/maskContact.js.
 
 export const getAllSalon = async (req, res) => {
     try {
@@ -239,16 +240,55 @@ export const getAllSalon = async (req, res) => {
         sortOptions[sortBy] = sortOrder === "asc" ? 1 : -1;
 
         let salons = await Salon.find(query)
-            .select("salon_name brand_name year_of_start address whatsapp_number contact_number female_employees_count male_employees_count managers_count instagram_link facebook_link youtube_link is_claimed claimed_at source createdAt")
+            .select("salon_name brand_name year_of_start address whatsapp_number contact_number female_employees_count male_employees_count managers_count instagram_link facebook_link youtube_link is_claimed claimed_at source createdAt user_id")
             .sort(sortOptions)
             .skip((page - 1) * limit)
             .limit(limit);
 
-        salons = salons.map(salon => ({
-            ...salon._doc,
-            salon_name: salon.salon_name || 'No Name',
-            whatsapp_number: salon.whatsapp_number
-        }));
+        const viewerId = req.user?._id || null;
+        const pricePaise = await resolvePrice({ resourceType: SALON_PROFILE_CONTACT });
+
+        salons = await Promise.all(
+            salons.map(async (salon) => {
+                const isOwner = Boolean(viewerId && salon.user_id && String(salon.user_id) === String(viewerId));
+                const access = isOwner
+                    ? { isUnlocked: true, entitlement: null }
+                    : viewerId
+                        ? await getSalonAccess({ viewerId, salonId: salon._id })
+                        : { isUnlocked: false, entitlement: null };
+
+                const lock = await buildContactLock({
+                    resourceType: SALON_PROFILE_CONTACT,
+                    resourceId: salon._id,
+                    isUnlocked: access.isUnlocked,
+                    unlockEndpoint: unlockEndpointForSalon(salon._id),
+                    pricePaise: access.isUnlocked ? 0 : pricePaise,
+                });
+
+                const contact = shapeContact({
+                    isUnlocked: access.isUnlocked,
+                    phone: salon.contact_number || salon.whatsapp_number,
+                    email: salon.email,
+                    socialLinks: salonSocialLinks(salon),
+                });
+
+                return {
+                    ...salon._doc,
+                    instagram_link: access.isUnlocked ? (salon.instagram_link || '') : '',
+                    facebook_link: access.isUnlocked ? (salon.facebook_link || '') : '',
+                    youtube_link: access.isUnlocked ? (salon.youtube_link || '') : '',
+                    salon_name: access.isUnlocked ? (salon.salon_name || 'No Name') : maskName(salon.salon_name || 'No Name'),
+                    whatsapp_number: access.isUnlocked
+                        ? (salon.whatsapp_number || '')
+                        : maskPhone(salon.whatsapp_number || ''),
+                    contact_number: contact.phone,
+                    email: contact.email,
+                    social_links: contact.social_links,
+                    is_unlocked: access.isUnlocked,
+                    ...lock,
+                };
+            })
+        );
 
         const totalSalons = await Salon.countDocuments(query);
 
@@ -269,11 +309,117 @@ export const getAllSalon = async (req, res) => {
     }
 };
 
-// Get salon details by ID
-export const getSalonById = async (salonId) => {
-    const salon = await Salon.findById(salonId);
+// Get salon details by ID (contact details masked until unlocked/owned)
+export const getSalonById = async (salonId, viewerId = null) => {
+    // Guard against non-ObjectId values reaching Mongo (e.g. a static route
+    // such as /team being captured by the /:salonId param route).
+    if (!mongoose.Types.ObjectId.isValid(salonId)) {
+        return null;
+    }
+
+    const salon = await Salon.findById(salonId).lean();
     if (!salon) {
         return null;
     }
-    return salon;
+
+    const isOwner = Boolean(viewerId && salon.user_id && String(salon.user_id) === String(viewerId));
+    const access = isOwner
+        ? { isUnlocked: true, entitlement: null }
+        : viewerId
+            ? await getSalonAccess({ viewerId, salonId: salon._id })
+            : { isUnlocked: false, entitlement: null };
+
+    const lock = await buildContactLock({
+        resourceType: SALON_PROFILE_CONTACT,
+        resourceId: salon._id,
+        isUnlocked: access.isUnlocked,
+        unlockEndpoint: unlockEndpointForSalon(salon._id),
+    });
+
+    const contact = shapeContact({
+        isUnlocked: access.isUnlocked,
+        phone: salon.contact_number || salon.whatsapp_number,
+        email: salon.email,
+        socialLinks: salonSocialLinks(salon),
+    });
+
+    return {
+        ...salon,
+        instagram_link: access.isUnlocked ? (salon.instagram_link || '') : '',
+        facebook_link: access.isUnlocked ? (salon.facebook_link || '') : '',
+        youtube_link: access.isUnlocked ? (salon.youtube_link || '') : '',
+        salon_name: access.isUnlocked ? (salon.salon_name || '') : maskName(salon.salon_name || ''),
+        contact_number: contact.phone,
+        whatsapp_number: access.isUnlocked
+            ? (salon.whatsapp_number || '')
+            : maskPhone(salon.whatsapp_number || ''),
+        email: contact.email,
+        social_links: contact.social_links,
+        is_unlocked: access.isUnlocked,
+        ...lock,
+    };
+};
+
+/**
+ * POST /api/v1/salon/:salonId/unlock-contact
+ * Employee-side paywall: pay once to reveal a salon's phone/email/social.
+ */
+export const unlockSalonContact = async (req, res) => {
+    try {
+        const { salonId } = req.params;
+
+        if (!mongoose.Types.ObjectId.isValid(salonId)) {
+            return res.status(404).json({ success: false, message: 'Salon not found' });
+        }
+
+        const salon = await Salon.findById(salonId).select('user_id').lean();
+        if (!salon) {
+            return res.status(404).json({ success: false, message: 'Salon not found' });
+        }
+
+        // Owners already see their own contact details.
+        if (String(salon.user_id) === String(req.user._id)) {
+            return res.status(409).json({
+                success: false,
+                error: { code: 409, message: 'You already have access to your own salon contact' },
+            });
+        }
+
+        const existing = await getSalonAccess({ viewerId: req.user._id, salonId });
+        if (existing.isUnlocked) {
+            return res.status(409).json({
+                success: false,
+                error: { code: 409, message: 'Salon contact already unlocked' },
+            });
+        }
+
+        const pricePaise = await resolvePrice({
+            resourceType: SALON_PROFILE_CONTACT,
+            resourceId: salonId,
+        });
+
+        const result = await unlockSalonProfile({
+            viewerId: req.user._id,
+            salonId,
+            meta: { source: 'salon_profile_unlock' },
+        });
+
+        return res.json({
+            success: true,
+            data: {
+                ...result,
+                is_unlocked: true,
+                entitlement_id: result.entitlement?._id || null,
+                wallet_txn_id: result.entitlement?.wallet_txn_id || result.transaction?.txnId || null,
+                wallet_balance_paise: result.wallet?.balance ?? null,
+                unlock_price_paise: pricePaise,
+            },
+        });
+    } catch (error) {
+        const code = error?.code || error?.statusCode || 500;
+        return res.status(code).json({
+            success: false,
+            error: { code, message: code >= 500 ? 'Internal Server Error' : error.message },
+        });
+    }
 };

@@ -3,7 +3,7 @@ import rateLimit from 'express-rate-limit';
 import multer from 'multer';
 import { clientIpKey } from '../../Utils/clientIp.js';
 
-import { getSalonProfile, saveSalonProfile, getAllSalon, getSalonById } from '../../Controller/Salon/salonController.js';
+import { getSalonProfile, saveSalonProfile, getAllSalon, getSalonById, unlockSalonContact } from '../../Controller/Salon/salonController.js';
 import {
     sendClaimOtp,
     resendClaimOtp,
@@ -71,7 +71,7 @@ const claimStatusLimiter = rateLimit({
     keyGenerator: clientIpKey,
 });
 
-router.get('/getallsalon', getAllSalon);
+router.get('/getallsalon', optionalAuth, getAllSalon);
 
 router.post('/claim/send-otp', claimSendLimiter, optionalAuth, sendClaimOtp);
 router.post('/claim/resend-otp', claimSendLimiter, optionalAuth, resendClaimOtp);
@@ -145,10 +145,10 @@ router.post('/claim/express', claimSendLimiter, optionalAuth, async (req, res) =
 });
 
 // Get salon details by ID
-router.get('/:salonId', async (req, res) => {
+router.get('/:salonId', optionalAuth, async (req, res) => {
     try {
         const salonId = req.params.salonId;
-        const salon = await getSalonById(salonId);
+        const salon = await getSalonById(salonId, req.user?._id || null);
         if (!salon) {
             return res.status(404).json({
                 success: false,
@@ -167,6 +167,9 @@ router.get('/:salonId', async (req, res) => {
         });
     }
 });
+
+// Employee-side paywall: reveal a salon's phone/email/social links.
+router.post('/:salonId/unlock-contact', protect, unlockSalonContact);
 
 router.use(protect);
 

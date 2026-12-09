@@ -4,6 +4,14 @@ import fs from "fs";
 import { getPagination, paginateResult } from '../../Utils/pagination.js';
 import moment from "moment";
 import { importJobPostings } from '../../services/jobPostingImport.service.js';
+import { maskName, maskPhone, maskEmail } from '../../Utils/maskContact.js';
+import { resolvePrice } from '../../services/paywallService.js';
+import {
+  EMPLOYEE_PROFILE_CONTACT,
+  getEmployeeAccess,
+  buildContactLock,
+  unlockEndpointForEmployee,
+} from '../../services/profileAccess.service.js';
 
 
 // Upload job postings CSV and create real User + Salon + JobPosting records.
@@ -149,9 +157,50 @@ export const getEmployees = async (req, res) => {
     const employees = await Emp.find()
       .skip(skip)
       .limit(limit)
-      .sort({ createdAt: -1 });
+      .sort({ createdAt: -1 })
+      .lean();
 
-    res.json(paginateResult(employees, total, page, limit));
+    const viewerId = req.user?._id || null;
+    const pricePaise = await resolvePrice({ resourceType: EMPLOYEE_PROFILE_CONTACT });
+
+    const maskedEmployees = await Promise.all(
+      employees.map(async (employee) => {
+        const access = viewerId
+          ? await getEmployeeAccess({ viewerId, candidateId: employee._id })
+          : { isUnlocked: false, entitlement: null };
+
+        const lock = await buildContactLock({
+          resourceType: EMPLOYEE_PROFILE_CONTACT,
+          resourceId: employee._id,
+          isUnlocked: access.isUnlocked,
+          unlockEndpoint: unlockEndpointForEmployee(employee._id),
+          pricePaise: access.isUnlocked ? 0 : pricePaise,
+        });
+
+        const user = employee.user_id && typeof employee.user_id === 'object'
+          ? employee.user_id
+          : {};
+
+        return {
+          ...employee,
+          name: access.isUnlocked ? (employee.name || '') : maskName(employee.name || ''),
+          user_id: {
+            ...user,
+            name: access.isUnlocked ? (user.name || employee.name || '') : maskName(user.name || employee.name || ''),
+            contact_no: access.isUnlocked
+              ? (user.contact_no || employee.contact_no || '')
+              : maskPhone(user.contact_no || employee.contact_no || ''),
+            email: access.isUnlocked
+              ? (user.email || employee.email || '')
+              : maskEmail(user.email || employee.email || ''),
+          },
+          is_unlocked: access.isUnlocked,
+          ...lock,
+        };
+      })
+    );
+
+    res.json(paginateResult(maskedEmployees, total, page, limit));
   } catch (error) {
     res.status(500).json({ message: "Error fetching employees", error });
   }

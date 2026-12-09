@@ -1,6 +1,6 @@
 import express from 'express';
 import { getCandidateProfile, saveCandidateProfile,getAllCandidates } from '../../Controller/Workers/candidateController.js';
-import { roleCheck } from '../../Middlewares/authMiddleware/auth.js';
+import { roleCheck, optionalAuth } from '../../Middlewares/authMiddleware/auth.js';
 import { protect } from '../../Middlewares/authMiddleware/auth.js';
 import multer from 'multer';
 
@@ -13,7 +13,7 @@ const upload = multer({ storage });
 // Protect all routes with auth middleware
 
 
-router.get('/getallcandidates', getAllCandidates);
+router.get('/getallcandidates', optionalAuth, getAllCandidates);
 router.use(protect);
 // router.use(roleCheck('worker'))
 // Get candidate profile

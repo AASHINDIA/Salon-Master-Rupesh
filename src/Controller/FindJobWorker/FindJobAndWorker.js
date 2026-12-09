@@ -7,31 +7,36 @@ import DummyJobPosting from '../../Modal/Dummaydata/DummyJobPosting.js'
 import JobApplication from "../../Modal/JOB/JobApplication.js";
 import SuggestedCandidate from "../../Modal/RequestJobSuggestedCandidate/RequestJobSuggestCandidate.js";
 import Skill from "../../Modal/skill/skill.js";
+import { maskName, maskPhone, maskEmail } from "../../Utils/maskContact.js";
+import { resolvePrice } from "../../services/paywallService.js";
+import {
+    EMPLOYEE_PROFILE_CONTACT,
+    SALON_PROFILE_CONTACT,
+    getEmployeeAccess,
+    getSalonAccess,
+    buildContactLock,
+    shapeContact,
+    unlockEndpointForEmployee,
+    unlockEndpointForSalon,
+} from "../../services/profileAccess.service.js";
+
+const salonSocialLinks = (salon = {}) =>
+    [
+        salon.instagram_link && { platform: 'instagram', url: salon.instagram_link },
+        salon.facebook_link && { platform: 'facebook', url: salon.facebook_link },
+        salon.youtube_link && { platform: 'youtube', url: salon.youtube_link },
+    ].filter(Boolean);
 
 // Helper function to mask sensitive information
 const maskData = {
     // Mask name: John Doe -> J*** D***
-    maskName: (name) => {
-        if (!name) return '';
-        const names = name.split(' ');
-        return names.map(n => n.length > 2 ? n.charAt(0) + '*'.repeat(n.length - 2) + n.charAt(n.length - 1) : n).join(' ');
-    },
+    maskName: (name) => maskName(name),
 
-    // Mask phone number: 1234567890 -> 123****890
-    maskPhone: (phone) => {
-        if (!phone) return '';
-        if (phone.length <= 6) return phone;
-        const visibleDigits = 3;
-        const firstPart = phone.substring(0, visibleDigits);
-        const lastPart = phone.substring(phone.length - visibleDigits);
-        return firstPart + '*'.repeat(phone.length - visibleDigits * 2) + lastPart;
-    },
+    // Mask phone number: 1234567890 -> 98******10
+    maskPhone: (phone) => maskPhone(phone),
 
     // Mask WhatsApp number
-    maskWhatsApp: (whatsapp) => {
-        if (!whatsapp) return '';
-        return maskData.maskPhone(whatsapp);
-    },
+    maskWhatsApp: (whatsapp) => maskPhone(whatsapp),
 
     // Partial address display
     partialAddress: (address) => {
@@ -167,7 +172,7 @@ const buildDummyJobResponse = (jobPost, applicationStatus) => {
         contact_person: contactPerson ? {
             name: maskData.maskName(contactPerson.name || ''),
             phone: maskData.maskPhone(contactPerson.phone || ''),
-            email: contactPerson.email || ''
+            email: maskEmail(contactPerson.email || '')
         } : null,
         is_premium: false,
         application_status: applicationStatus
@@ -312,55 +317,109 @@ export const findWorkersForJob = async (req, res) => {
         
         matchingCandidates = matchingCandidates.filter(c => c.available_for_join);
 
+        // Contact details stay masked until the viewer pays to unlock each
+        // employee profile.
+        const viewerId = req.user?._id || null;
+        const pricePaise = await resolvePrice({ resourceType: EMPLOYEE_PROFILE_CONTACT });
+
         // Calculate match score for each candidate and include status
-        const candidatesWithScores = matchingCandidates.map(candidate => {
-            const score = calculateMatchScore(candidate, jobPost);
+        const candidatesWithScores = await Promise.all(
+            matchingCandidates.map(async (candidate) => {
+                const score = calculateMatchScore(candidate, jobPost);
+                const candidateStatus = suggestedCandidateMap.get(candidate._id.toString()) || 'not_suggested';
 
-            // Check if candidate is in SuggestedCandidate for this job
-            const candidateStatus = suggestedCandidateMap.get(candidate._id.toString()) || 'not_suggested';
+                const access = viewerId
+                    ? await getEmployeeAccess({ viewerId, candidateId: candidate._id })
+                    : { isUnlocked: false, entitlement: null };
 
-            return {
-                candidate: {
-                    _id: candidate._id,
-                    name: candidate.name || candidate.user_id?.name, // Masked name
-                    image: candidate.image,
-                    gender: candidate.gender,
-                    location: candidate.location || candidate.looking_job_location,
-                    skills: candidate.skills,
-                    expected_salary: candidate.expected_salary,
-                    available_for_join: candidate.available_for_join,
-                    preferred_locations: candidate.preferred_locations,
-                    contact_no: candidate.contact_no || candidate.user_id?.contact_no, // Masked phone
-                    whatsapp_number:candidate.whatsapp_number, // Masked WhatsApp
-                    address: candidate.address, // Partial address
-                    status: candidateStatus // Add status from SuggestedCandidate or 'Not Suggested'
-                },
-                matchScore: score,
-                matchingSkills: getMatchingSkills(candidate.skills, jobPost.required_skills)
-            };
-        });
+                const lock = await buildContactLock({
+                    resourceType: EMPLOYEE_PROFILE_CONTACT,
+                    resourceId: candidate._id,
+                    isUnlocked: access.isUnlocked,
+                    unlockEndpoint: unlockEndpointForEmployee(candidate._id),
+                    pricePaise: access.isUnlocked ? 0 : pricePaise,
+                });
+
+                const contact = shapeContact({
+                    isUnlocked: access.isUnlocked,
+                    phone: candidate.contact_no || candidate.user_id?.contact_no || candidate.whatsapp_number,
+                    email: candidate.email,
+                    socialLinks: candidate.portfolio_links,
+                });
+
+                return {
+                    candidate: {
+                        _id: candidate._id,
+                        name: access.isUnlocked
+                            ? (candidate.name || candidate.user_id?.name || '')
+                            : maskName(candidate.name || candidate.user_id?.name),
+                        image: candidate.image,
+                        gender: candidate.gender,
+                        location: candidate.location || candidate.looking_job_location,
+                        skills: candidate.skills,
+                        expected_salary: candidate.expected_salary,
+                        available_for_join: candidate.available_for_join,
+                        preferred_locations: candidate.preferred_locations,
+                        contact_no: contact.phone,
+                        whatsapp_number: contact.phone,
+                        email: contact.email,
+                        social_links: contact.social_links,
+                        address: candidate.address,
+                        status: candidateStatus,
+                        is_unlocked: access.isUnlocked,
+                        ...lock,
+                    },
+                    matchScore: score,
+                    matchingSkills: getMatchingSkills(candidate.skills, jobPost.required_skills)
+                };
+            })
+        );
 
         // Sort by match score (descending)
         candidatesWithScores.sort((a, b) => b.matchScore - a.matchScore);
+
+        const salonDoc = jobPost.salon_id && typeof jobPost.salon_id === 'object' ? jobPost.salon_id : null;
+        const salonAccess = salonDoc?._id
+            ? (viewerId ? await getSalonAccess({ viewerId, salonId: salonDoc._id }) : { isUnlocked: false })
+            : { isUnlocked: false };
+        const salonContact = shapeContact({
+            isUnlocked: salonAccess.isUnlocked,
+            phone: salonDoc?.contact_number || salonDoc?.whatsapp_number,
+            email: salonDoc?.email,
+            socialLinks: salonSocialLinks(salonDoc || {}),
+        });
 
         const jobPostResponse = {
             _id: jobPost._id,
             job_title: jobPost.job_title,
             custom_job_title: jobPost.custom_job_title,
-            salon_id: jobPost.salon_id ? {
-                _id: jobPost.salon_id._id,
-                salon_name: jobPost.salon_id.salon_name,
-                brand_name: jobPost.salon_id.brand_name,
-                contact_number: jobPost.salon_id.contact_number,
-                whatsapp_number: jobPost.salon_id.whatsapp_number,
-                address: jobPost.salon_id.address
+            salon_id: salonDoc ? {
+                _id: salonDoc._id,
+                salon_name: salonAccess.isUnlocked ? (salonDoc.salon_name || '') : maskName(salonDoc.salon_name || ''),
+                brand_name: salonAccess.isUnlocked ? (salonDoc.brand_name || '') : maskName(salonDoc.brand_name || ''),
+                contact_number: salonContact.phone,
+                whatsapp_number: salonAccess.isUnlocked
+                    ? (salonDoc.whatsapp_number || '')
+                    : maskPhone(salonDoc.whatsapp_number || ''),
+                email: salonContact.email,
+                social_links: salonContact.social_links,
+                address: maskData.partialAddress(salonDoc.address || {})
             } : null,
             required_skills: jobPost.required_skills,
             gender_preference: jobPost.gender_preference,
             salary_range: jobPost.salary_range,
             address: jobPost.address,
             is_active: jobPost.is_active,
-            is_premium: true
+            is_premium: true,
+            contact_lock: salonDoc
+                ? await buildContactLock({
+                    resourceType: SALON_PROFILE_CONTACT,
+                    resourceId: salonDoc._id,
+                    isUnlocked: salonAccess.isUnlocked,
+                    unlockEndpoint: unlockEndpointForSalon(salonDoc._id),
+                    pricePaise: salonAccess.isUnlocked ? 0 : await resolvePrice({ resourceType: SALON_PROFILE_CONTACT }),
+                })
+                : null,
         };
 
         res.status(200).json({
@@ -515,48 +574,110 @@ export const findJobsForWorker = async (req, res) => {
             jobApplications.map(ja => [ja.job_id.toString(), ja.status])
         );
 
+        const viewerId = req.user?._id || null;
+        const salonPricePaise = await resolvePrice({ resourceType: SALON_PROFILE_CONTACT });
+        const salonAccessCache = new Map();
+
+        const getCachedSalonAccess = async (salonId) => {
+            const key = String(salonId);
+            if (!salonAccessCache.has(key)) {
+                salonAccessCache.set(
+                    key,
+                    viewerId
+                        ? await getSalonAccess({ viewerId, salonId })
+                        : { isUnlocked: false, entitlement: null }
+                );
+            }
+            return salonAccessCache.get(key);
+        };
+
         // Calculate match score for each job and include application status
-        const jobsWithScores = matchingJobEntries.map(({ jobPost, isPremiumJob }) => {
-            const score = calculateJobMatchScore(candidate, jobPost);
-            const applicationStatus = jobApplicationMap.get(jobPost._id.toString()) || 'Not Applied';
+        const jobsWithScores = await Promise.all(
+            matchingJobEntries.map(async ({ jobPost, isPremiumJob }) => {
+                const score = calculateJobMatchScore(candidate, jobPost);
+                const applicationStatus = jobApplicationMap.get(jobPost._id.toString()) || 'Not Applied';
 
-            const jobResponse = isPremiumJob
-                ? {
-                    _id: jobPost._id,
-                    job_title: jobPost.job_title,
-                    custom_job_title: jobPost.custom_job_title,
-                    salon_id: jobPost.salon_id ? {
-                        _id: jobPost.salon_id._id,
-                        salon_name: maskData.maskName(jobPost.salon_id.salon_name || ''),
-                        brand_name: maskData.maskName(jobPost.salon_id.brand_name || ''),
-                        contact_number: maskData.maskPhone(jobPost.salon_id.contact_number || ''),
-                        whatsapp_number: maskData.maskWhatsApp(jobPost.salon_id.whatsapp_number || ''),
-                        address: maskData.partialAddress(jobPost.salon_id.address || {})
-                    } : null,
-                    required_skills: jobPost.required_skills || [],
-                    gender_preference: jobPost.gender_preference,
-                    salary_range: jobPost.salary_range,
-                    job_type: jobPost.job_type,
-                    work_timings: jobPost.work_timings,
-                    working_days: jobPost.working_days,
-                    address: maskData.partialAddress(jobPost.address || {}),
-                    location: jobPost.location,
-                    contact_person: jobPost.contact_person ? {
-                        name: maskData.maskName(jobPost.contact_person.name || ''),
-                        phone: maskData.maskPhone(jobPost.contact_person.phone || ''),
-                        email: jobPost.contact_person.email || ''
-                    } : null,
-                    is_premium: true,
-                    application_status: applicationStatus
+                let jobResponse;
+
+                if (isPremiumJob) {
+                    const salonDoc = jobPost.salon_id && typeof jobPost.salon_id === 'object'
+                        ? jobPost.salon_id
+                        : null;
+                    const salonAccess = salonDoc?._id
+                        ? await getCachedSalonAccess(salonDoc._id)
+                        : { isUnlocked: false };
+
+                    const salonContact = shapeContact({
+                        isUnlocked: salonAccess.isUnlocked,
+                        phone: salonDoc?.contact_number || salonDoc?.whatsapp_number,
+                        email: salonDoc?.email,
+                        socialLinks: salonSocialLinks(salonDoc || {}),
+                    });
+
+                    const contactPerson = jobPost.contact_person
+                        ? {
+                            name: maskData.maskName(jobPost.contact_person.name || ''),
+                            phone: salonAccess.isUnlocked
+                                ? (jobPost.contact_person.phone || '')
+                                : maskPhone(jobPost.contact_person.phone || ''),
+                            email: salonAccess.isUnlocked
+                                ? (jobPost.contact_person.email || '')
+                                : maskEmail(jobPost.contact_person.email || ''),
+                        }
+                        : null;
+
+                    jobResponse = {
+                        _id: jobPost._id,
+                        job_title: jobPost.job_title,
+                        custom_job_title: jobPost.custom_job_title,
+                        salon_id: salonDoc ? {
+                            _id: salonDoc._id,
+                            salon_name: salonAccess.isUnlocked
+                                ? (salonDoc.salon_name || '')
+                                : maskData.maskName(salonDoc.salon_name || ''),
+                            brand_name: salonAccess.isUnlocked
+                                ? (salonDoc.brand_name || '')
+                                : maskData.maskName(salonDoc.brand_name || ''),
+                            contact_number: salonContact.phone,
+                            whatsapp_number: salonAccess.isUnlocked
+                                ? (salonDoc.whatsapp_number || '')
+                                : maskPhone(salonDoc.whatsapp_number || ''),
+                            email: salonContact.email,
+                            social_links: salonContact.social_links,
+                            address: maskData.partialAddress(salonDoc.address || {}),
+                        } : null,
+                        required_skills: jobPost.required_skills || [],
+                        gender_preference: jobPost.gender_preference,
+                        salary_range: jobPost.salary_range,
+                        job_type: jobPost.job_type,
+                        work_timings: jobPost.work_timings,
+                        working_days: jobPost.working_days,
+                        address: maskData.partialAddress(jobPost.address || {}),
+                        location: jobPost.location,
+                        contact_person: contactPerson,
+                        is_premium: true,
+                        application_status: applicationStatus,
+                        contact_lock: salonDoc?._id
+                            ? await buildContactLock({
+                                resourceType: SALON_PROFILE_CONTACT,
+                                resourceId: salonDoc._id,
+                                isUnlocked: salonAccess.isUnlocked,
+                                unlockEndpoint: unlockEndpointForSalon(salonDoc._id),
+                                pricePaise: salonAccess.isUnlocked ? 0 : salonPricePaise,
+                            })
+                            : null,
+                    };
+                } else {
+                    jobResponse = buildDummyJobResponse(jobPost, applicationStatus);
                 }
-                : buildDummyJobResponse(jobPost, applicationStatus);
 
-            return {
-                jobPost: jobResponse,
-                matchScore: score,
-                matchingSkills: getMatchingSkills(candidate.skills || [], jobPost.required_skills || [])
-            };
-        });
+                return {
+                    jobPost: jobResponse,
+                    matchScore: score,
+                    matchingSkills: getMatchingSkills(candidate.skills || [], jobPost.required_skills || [])
+                };
+            })
+        );
 
         // Sort by match score (descending)
         jobsWithScores.sort((a, b) => b.matchScore - a.matchScore);
@@ -709,17 +830,87 @@ export const getAllJobDetailsBySalon = async (req, res) => {
         }
 
         const jobs = await JobPosting.find({ salon_id: salonId })
-            .populate("required_skills", "name description") // get full skill info
-            .populate("salon_id", "name email phone address"); // get salon info
+            .populate("required_skills", "skill_name description")
+            .populate(
+                "salon_id",
+                "salon_name brand_name contact_number whatsapp_number email address instagram_link facebook_link youtube_link"
+            );
 
         if (!jobs.length) {
             return res.status(404).json({ success: false, message: "No jobs found for this salon" });
         }
 
+        const viewerId = req.user?._id || null;
+        const viewerSalon = viewerId
+            ? await Salon.findOne({ user_id: viewerId }).select('_id').lean()
+            : null;
+        const isOwner = Boolean(viewerSalon && String(viewerSalon._id) === String(salonId));
+
+        const access = isOwner
+            ? { isUnlocked: true, entitlement: null }
+            : viewerId
+                ? await getSalonAccess({ viewerId, salonId })
+                : { isUnlocked: false, entitlement: null };
+
+        const pricePaise = access.isUnlocked
+            ? 0
+            : await resolvePrice({ resourceType: SALON_PROFILE_CONTACT });
+
+        const lock = await buildContactLock({
+            resourceType: SALON_PROFILE_CONTACT,
+            resourceId: salonId,
+            isUnlocked: access.isUnlocked,
+            unlockEndpoint: unlockEndpointForSalon(salonId),
+            pricePaise,
+        });
+
+        const data = jobs.map((jobDoc) => {
+            const job = jobDoc.toObject();
+            const salonDoc = job.salon_id && typeof job.salon_id === 'object' ? job.salon_id : null;
+
+            if (salonDoc) {
+                const contact = shapeContact({
+                    isUnlocked: access.isUnlocked,
+                    phone: salonDoc.contact_number || salonDoc.whatsapp_number,
+                    email: salonDoc.email,
+                    socialLinks: salonSocialLinks(salonDoc),
+                });
+                job.salon_id = {
+                    ...salonDoc,
+                    instagram_link: access.isUnlocked ? (salonDoc.instagram_link || '') : '',
+                    facebook_link: access.isUnlocked ? (salonDoc.facebook_link || '') : '',
+                    youtube_link: access.isUnlocked ? (salonDoc.youtube_link || '') : '',
+                    salon_name: access.isUnlocked ? (salonDoc.salon_name || '') : maskName(salonDoc.salon_name || ''),
+                    contact_number: contact.phone,
+                    whatsapp_number: access.isUnlocked
+                        ? (salonDoc.whatsapp_number || '')
+                        : maskPhone(salonDoc.whatsapp_number || ''),
+                    email: contact.email,
+                    social_links: contact.social_links,
+                };
+            }
+
+            if (job.contact_person && typeof job.contact_person === 'object') {
+                job.contact_person = {
+                    ...job.contact_person,
+                    phone: access.isUnlocked
+                        ? (job.contact_person.phone || '')
+                        : maskPhone(job.contact_person.phone || ''),
+                    email: access.isUnlocked
+                        ? (job.contact_person.email || '')
+                        : maskEmail(job.contact_person.email || ''),
+                };
+            }
+
+            job.is_contact_unlocked = access.isUnlocked;
+            job.contact_lock = lock;
+            return job;
+        });
+
         res.status(200).json({
             success: true,
-            count: jobs.length,
-            jobs, // 🔥 return full details
+            count: data.length,
+            jobs: data,
         });
     } catch (error) {
         console.error("Error fetching job details:", error);

@@ -5,6 +5,7 @@ import Salon from '../../Modal/Salon/Salon.js'
 import CommonSeller from '../../Modal/sales/commonseller.js'
 import traininginstitute from '../../Modal/traininginstitute/training_institute.js'
 import franchise from '../../Modal/franchise/franchise.js'
+import { maskName, maskPhone, maskEmail, maskSocialLinks } from '../../Utils/maskContact.js';
 
 export const getAllUsers = async (req, res) => {
   try {
@@ -90,9 +91,48 @@ export const getUserProfileById = async (req, res) => {
       profile = await franchise.findOne({ userId: user._id });
     }
 
+    // Public tracking profile: mask contact details unless the viewer is the
+    // account owner or an admin. This endpoint previously leaked full profiles.
+    const viewer = req.user || null;
+    const isOwner = Boolean(viewer && String(viewer._id) === String(user._id));
+    const isAdmin = Boolean(viewer && ["admin", "superadmin"].includes(viewer.domain_type));
+
+    if (profile && !isOwner && !isAdmin) {
+      const doc = typeof profile.toObject === "function" ? profile.toObject() : { ...profile };
+
+      if (user.domain_type === "worker") {
+        doc.name = maskName(doc.name || "");
+        doc.contact_no = maskPhone(doc.contact_no || "");
+        doc.email = maskEmail(doc.email || "");
+        doc.portfolio_links = maskSocialLinks(
+          Array.isArray(doc.portfolio_links) ? doc.portfolio_links : []
+        );
+      } else if (user.domain_type === "salon") {
+        doc.salon_name = maskName(doc.salon_name || "");
+        doc.contact_number = maskPhone(doc.contact_number || "");
+        doc.whatsapp_number = maskPhone(doc.whatsapp_number || "");
+        doc.email = maskEmail(doc.email || "");
+        doc.social_links = maskSocialLinks(
+          [
+            doc.instagram_link && { platform: "instagram", url: doc.instagram_link },
+            doc.facebook_link && { platform: "facebook", url: doc.facebook_link },
+            doc.youtube_link && { platform: "youtube", url: doc.youtube_link },
+          ].filter(Boolean)
+        );
+      }
+
+      profile = doc;
+    }
+
+    let userResponse = typeof user.toObject === "function" ? user.toObject() : user;
+    if (!isOwner && !isAdmin) {
+      userResponse.email = maskEmail(userResponse.email || "");
+      userResponse.whatsapp_number = maskPhone(userResponse.whatsapp_number || "");
+    }
+
     res.status(200).json({
       success: true,
-      user,
+      user: userResponse,
       profile,
     });
   } catch (error) {

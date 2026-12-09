@@ -3,18 +3,43 @@ import Candidate from "../../Modal/Candidate/Candidate.js";
 import JobPosting from "../../Modal/JOB/JobPosting.js";
 import Skill from "../../Modal/skill/skill.js";
 import Salon from "../../Modal/Salon/Salon.js";
-// Helper to mask name (first + last letter, rest * )
-const maskName = (name) => {
-  if (!name) return "";
-  if (name.length <= 2) return name[0] + "*";
-  return name[0] + "*".repeat(name.length - 2) + name[name.length - 1];
-};
+import { maskName, maskPhone, maskEmail, maskSocialLinks } from "../../Utils/maskContact.js";
+import { resolvePrice } from "../../services/paywallService.js";
+import {
+  SALON_PROFILE_CONTACT,
+  EMPLOYEE_PROFILE_CONTACT,
+  getSalonAccess,
+  getEmployeeAccess,
+  buildContactLock,
+  shapeContact,
+  unlockEndpointForSalon,
+  unlockEndpointForEmployee,
+} from "../../services/profileAccess.service.js";
 
-// Helper to mask contact (show first 2 & last 2 digits)
-const maskContact = (contact) => {
-  if (!contact) return "";
-  if (contact.length <= 4) return "****";
-  return contact.slice(0, 2) + "*".repeat(contact.length - 4) + contact.slice(-2);
+// Build a social-links array from the salon document.
+const salonSocialLinks = (salon = {}) =>
+  [
+    salon.instagram_link && { platform: "instagram", url: salon.instagram_link },
+    salon.facebook_link && { platform: "facebook", url: salon.facebook_link },
+    salon.youtube_link && { platform: "youtube", url: salon.youtube_link },
+  ].filter(Boolean);
+
+// Resolve the salon contact view for a job list/detail request.
+const buildSalonContactView = async ({ viewerId, salonId, pricePaise }) => {
+  const access =
+    viewerId && salonId
+      ? await getSalonAccess({ viewerId, salonId })
+      : { isUnlocked: false, entitlement: null };
+
+  const lock = await buildContactLock({
+    resourceType: SALON_PROFILE_CONTACT,
+    resourceId: salonId || "unknown",
+    isUnlocked: access.isUnlocked,
+    unlockEndpoint: salonId ? unlockEndpointForSalon(salonId) : null,
+    pricePaise: access.isUnlocked ? 0 : pricePaise,
+  });
+
+  return { isUnlocked: access.isUnlocked, lock, access };
 };
 
 export const getAvailableCandidates = async (req, res) => {
@@ -37,15 +62,46 @@ export const getAvailableCandidates = async (req, res) => {
       .skip((page - 1) * limit)
       .limit(limit);
 
-    const result = candidates.map((candidate) => ({
-      name: maskName(candidate.name),
-      gender: candidate.gender,
-      skills: candidate.skills.map((s) => s.skill_name),
-      expected_salary: candidate.expected_salary,
-      preferred_locations: candidate.preferred_locations,
-      contact_no: maskContact(candidate.contact_no),
-      age: candidate.age, // ✅ also include virtual age
-    }));
+    const viewerId = req.user?._id || null;
+    const pricePaise = await resolvePrice({ resourceType: EMPLOYEE_PROFILE_CONTACT });
+
+    // Contact details stay masked until the viewer pays to unlock the profile.
+    const result = await Promise.all(
+      candidates.map(async (candidate) => {
+        const access = viewerId
+          ? await getEmployeeAccess({ viewerId, candidateId: candidate._id })
+          : { isUnlocked: false, entitlement: null };
+
+        const lock = await buildContactLock({
+          resourceType: EMPLOYEE_PROFILE_CONTACT,
+          resourceId: candidate._id,
+          isUnlocked: access.isUnlocked,
+          unlockEndpoint: unlockEndpointForEmployee(candidate._id),
+          pricePaise: access.isUnlocked ? 0 : pricePaise,
+        });
+
+        const contact = shapeContact({
+          isUnlocked: access.isUnlocked,
+          phone: candidate.contact_no,
+          email: candidate.email,
+          socialLinks: candidate.portfolio_links,
+        });
+
+        return {
+          _id: candidate._id,
+          name: access.isUnlocked ? (candidate.name || "") : maskName(candidate.name),
+          gender: candidate.gender,
+          skills: candidate.skills.map((s) => s.skill_name),
+          expected_salary: candidate.expected_salary,
+          preferred_locations: candidate.preferred_locations,
+          contact_no: contact.phone,
+          email: contact.email,
+          social_links: contact.social_links,
+          age: candidate.age,
+          ...lock,
+        };
+      })
+    );
 
     res.status(200).json({
       success: true,
@@ -106,22 +162,33 @@ const safeDate = (val) => {
  * Wrapped defensively so a single malformed document can never crash the
  * whole request — worst case that one job comes back with mostly nulls.
  */
-const normalizeJob = (job, isPremium) => {
+const normalizeJob = (job, isPremium, salonContactView = null) => {
   try {
     if (!job) return null;
+
+    const isUnlocked = Boolean(salonContactView?.isUnlocked);
+    const salonId = job.salon_id && typeof job.salon_id === "object" ? job.salon_id._id : job.salon_id;
 
     // salon_id may be: a populated object, a raw ObjectId, or missing entirely
     const salonDoc =
       job.salon_id && typeof job.salon_id === "object" ? job.salon_id : null;
 
-    const contactPerson =
+    const rawContactPerson =
       job.contact_person && typeof job.contact_person === "object"
-        ? {
-            name: safeString(job.contact_person.name),
-            phone: safeString(job.contact_person.phone),
-            email: safeString(job.contact_person.email),
-          }
+        ? job.contact_person
         : null;
+
+    const contactPerson = rawContactPerson
+      ? {
+          name: safeString(rawContactPerson.name),
+          phone: isUnlocked
+            ? safeString(rawContactPerson.phone)
+            : maskPhone(safeString(rawContactPerson.phone) || ""),
+          email: isUnlocked
+            ? safeString(rawContactPerson.email)
+            : maskEmail(safeString(rawContactPerson.email) || ""),
+        }
+      : null;
 
     const salaryRange =
       job.salary_range && typeof job.salary_range === "object"
@@ -175,6 +242,7 @@ const normalizeJob = (job, isPremium) => {
     }
 
     const salon = {
+      _id: safeString(salonId),
       name: isPremium
         ? safeString(salonDoc?.salon_name)
         : safeString(contactPerson?.name) || safeString(salonDoc?.name),
@@ -182,9 +250,25 @@ const normalizeJob = (job, isPremium) => {
       year_of_start: isPremium
         ? safeString(salonDoc?.year_of_start)
         : null,
-      contact_number: isPremium
-        ? safeString(salonDoc?.contact_number)
-        : safeString(contactPerson?.phone) || safeString(salonDoc?.contact_no),
+      contact_number: isUnlocked
+        ? (isPremium
+            ? safeString(salonDoc?.contact_number)
+            : safeString(contactPerson?.phone) || safeString(salonDoc?.contact_no))
+        : maskPhone(
+            (isPremium
+              ? safeString(salonDoc?.contact_number)
+              : safeString(contactPerson?.phone) || safeString(salonDoc?.contact_no)) || ""
+          ),
+      whatsapp_number: isUnlocked
+        ? safeString(salonDoc?.whatsapp_number)
+        : maskPhone(safeString(salonDoc?.whatsapp_number) || ""),
+      contact_person_name: safeString(contactPerson?.name),
+      email: isUnlocked
+        ? safeString(salonDoc?.email)
+        : maskEmail(safeString(salonDoc?.email) || ""),
+      social_links: isUnlocked
+        ? salonSocialLinks(salonDoc || {})
+        : maskSocialLinks(salonSocialLinks(salonDoc || {})),
     };
 
     return {
@@ -210,6 +294,8 @@ const normalizeJob = (job, isPremium) => {
       salon,
       contact_person: contactPerson,
       is_premium: !!isPremium,
+      is_contact_unlocked: isUnlocked,
+      contact_lock: salonContactView?.lock || null,
     };
   } catch (err) {
     console.error("Error normalizing job document:", err, "job _id:", job?._id);
@@ -258,12 +344,34 @@ export const getJobPostings = async (req, res) => {
     }
 
     const jobsFromDb = await JobPosting.find(filter)
-      .populate("salon_id", "salon_name year_of_start contact_number")
+      .populate(
+        "salon_id",
+        "salon_name year_of_start contact_number whatsapp_number email instagram_link facebook_link youtube_link"
+      )
       .populate("required_skills", "skill_name")
       .lean();
 
+    const viewerId = req.user?._id || null;
+    const pricePaise = await resolvePrice({ resourceType: SALON_PROFILE_CONTACT });
+
     // Normalize + drop any doc that failed to normalize (null)
-    const allJobs = jobsFromDb.map((job) => normalizeJob(job, true)).filter(Boolean);
+    const allJobs = (
+      await Promise.all(
+        jobsFromDb.map(async (job) => {
+          const salonDoc =
+            job.salon_id && typeof job.salon_id === "object" ? job.salon_id : null;
+          const salonId = salonDoc?._id || job.salon_id || null;
+
+          const salonContactView = await buildSalonContactView({
+            viewerId,
+            salonId,
+            pricePaise,
+          });
+
+          return normalizeJob(job, true, salonContactView);
+        })
+      )
+    ).filter(Boolean);
 
     // Sort by posted_date (newest first), treating missing dates as oldest
     allJobs.sort((a, b) => {
@@ -293,3 +401,58 @@ export const getJobPostings = async (req, res) => {
     });
   }
 };
+
+
+export const getjobdeatils = async (req, res) => {
+  try {
+    const { jobId } = req.params;
+
+    const job = await JobPosting.findById(jobId)
+      .populate(
+        "salon_id",
+        "salon_name year_of_start contact_number whatsapp_number email instagram_link facebook_link youtube_link"
+      )
+      .populate("required_skills", "skill_name")
+      .lean();
+
+    if (!job) {
+      return res.status(404).json({
+        success: false,
+        message: "Job not found",
+      });
+    }
+
+    const salonDoc =
+      job.salon_id && typeof job.salon_id === "object" ? job.salon_id : null;
+    const salonId = salonDoc?._id || job.salon_id || null;
+
+    const salonContactView = await buildSalonContactView({
+      viewerId: req.user?._id || null,
+      salonId,
+      pricePaise: await resolvePrice({ resourceType: SALON_PROFILE_CONTACT }),
+    });
+
+    const normalizedJob = normalizeJob(job, true, salonContactView);
+
+    if (!normalizedJob) {
+      return res.status(500).json({
+        success: false,
+        message: "Error normalizing job data",
+      });
+    }
+
+    return res.status(200).json({
+      success: true,
+      job: normalizedJob,
+    });
+  }
+  catch (error) {
+    console.error("Error fetching job details:", error);
+    return res.status(500).json({
+      success: false,
+      message: "Error fetching job details",
+      error: error?.message || "Unknown error",
+    });
+  }
+};
+

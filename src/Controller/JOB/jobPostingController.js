@@ -12,7 +12,22 @@ import fs from 'fs';
 import csv from 'csv-parser';
 import crypto from 'crypto';
 import { importJobPostings } from '../../services/jobPostingImport.service.js';
-import { unlock, hasAccess, resolvePrice, grantEntitlement, isExplicitFreePrice } from '../../services/paywallService.js';
+import { unlock, resolvePrice, grantEntitlement, isExplicitFreePrice } from '../../services/paywallService.js';
+import { maskName, maskPhone, maskEmail } from '../../Utils/maskContact.js';
+import {
+    EMPLOYEE_PROFILE_CONTACT,
+    SALON_PROFILE_CONTACT,
+    getEmployeeAccess,
+    getSalonAccess,
+    buildContactLock,
+    shapeContact,
+    unlockEmployeeProfile,
+    unlockSalonProfile,
+    employeeProfileExists,
+    salonProfileExists,
+    unlockEndpointForEmployee,
+    unlockEndpointForSalon,
+} from '../../services/profileAccess.service.js';
 import {
     getSalonQuota,
     consumeFreePost
@@ -1017,19 +1032,62 @@ export const getCandidateRequests = async (req, res) => {
         }
 
         // Fetch all requests with job details
-        const requests = await suggestedCandidate.find({ candidate_id: candidate._id })
+        const requests = await SuggestedCandidate.find({ candidate_id: candidate._id })
             .populate({
                 path: "job_id",
                 select: "job_title location salary_range",
                 populate: {
                     path: "salon_id",
-                    select: "salon_name brand_name image_path"
+                    select: "salon_name brand_name image_path contact_number whatsapp_number email instagram_link facebook_link youtube_link"
                 }
             })
             .sort({ createdAt: -1 });
 
+        const pricePaise = await resolvePrice({ resourceType: SALON_PROFILE_CONTACT });
+
+        const data = await Promise.all(
+            requests.map(async (request) => {
+                const doc = request.toObject();
+                const salon = doc.job_id?.salon_id;
+
+                if (salon && typeof salon === 'object') {
+                    const { access, lock } = await buildSalonViewerContact({
+                        viewerId: req.user._id,
+                        salonId: salon._id,
+                        pricePaise,
+                    });
+                    const contact = shapeContact({
+                        isUnlocked: access.isUnlocked,
+                        phone: salon.contact_number || salon.whatsapp_number,
+                        email: salon.email,
+                        socialLinks: salonSocialLinks(salon),
+                    });
+
+                    doc.job_id = {
+                        ...(doc.job_id || {}),
+                        salon_id: {
+                            ...salon,
+                            ...salonRawSocialFields(salon, access.isUnlocked),
+                            salon_name: access.isUnlocked
+                                ? (salon.salon_name || '')
+                                : maskName(salon.salon_name || ''),
+                            contact_number: contact.phone,
+                            whatsapp_number: access.isUnlocked
+                                ? (salon.whatsapp_number || '')
+                                : maskPhone(salon.whatsapp_number || ''),
+                            email: contact.email,
+                            social_links: contact.social_links,
+                        },
+                        contact_lock: lock,
+                    };
+                }
+
+                return doc;
+            })
+        );
+
         // Count total requests
-        const totalRequests = requests.length;
+        const totalRequests = data.length;
 
         // Count by status
         const statusCounts = {
@@ -1043,7 +1101,7 @@ export const getCandidateRequests = async (req, res) => {
             candidate_id: candidate._id,
             totalRequests,
             statusCounts,
-            requests // full details list
+            requests: data
         });
     } catch (error) {
         res.status(500).json({
@@ -1153,10 +1211,32 @@ export const getSuggestedCandidates = async (req, res) => {
         // Sort by match score (highest first)
         scoredCandidates.sort((a, b) => b.matchScore - a.matchScore);
 
+        const pricePaise = await resolvePrice({ resourceType: EMPLOYEE_PROFILE_CONTACT });
+        const data = await Promise.all(
+            scoredCandidates.map(async (candidate) => {
+                const { access, lock, contact } = await buildEmployeeContact({
+                    viewerId: req.user._id,
+                    candidate,
+                    pricePaise,
+                });
+
+                return {
+                    ...candidate,
+                    name: access.isUnlocked ? (candidate.name || '') : maskName(candidate.name),
+                    contact_no: contact.phone,
+                    whatsapp_number: contact.phone,
+                    email: contact.email,
+                    portfolio_links: contact.social_links,
+                    is_unlocked: access.isUnlocked,
+                    ...lock,
+                };
+            })
+        );
+
         return res.status(200).json({
             success: true,
             message: 'Suggested candidates fetched successfully',
-            data: scoredCandidates,
+            data,
             job: latestJob
         });
 
@@ -1362,16 +1442,71 @@ export const getAllJobPostings = async (req, res) => {
         const jobs = await JobPosting.find(query)
             // Payment transaction ids are private to the owning salon.
             .select('-payment -edit_history -updates_used -max_updates')
-            .populate('salon_id', 'salon_name brand_name image_path address')
+            .populate(
+                'salon_id',
+                'salon_name brand_name image_path address contact_number whatsapp_number email instagram_link facebook_link youtube_link'
+            )
             .populate('required_skills')
             // Active paid promotions rank above organic listings.
             .sort({ is_featured: -1, posted_date: -1 })
             .skip(skip)
             .limit(pageSize);
 
+        const viewerId = req.user?._id || null;
+        const pricePaise = await resolvePrice({ resourceType: SALON_PROFILE_CONTACT });
+
+        const data = await Promise.all(
+            jobs.map(async (jobDoc) => {
+                const job = jobDoc.toObject();
+                const salonDoc = job.salon_id && typeof job.salon_id === 'object' ? job.salon_id : null;
+                const salonId = salonDoc?._id || job.salon_id || null;
+
+                const { access, lock } = await buildSalonViewerContact({
+                    viewerId,
+                    salonId,
+                    pricePaise,
+                });
+
+                if (salonDoc) {
+                    const contact = shapeContact({
+                        isUnlocked: access.isUnlocked,
+                        phone: salonDoc.contact_number || salonDoc.whatsapp_number,
+                        email: salonDoc.email,
+                        socialLinks: salonSocialLinks(salonDoc),
+                    });
+                    job.salon_id = {
+                        ...salonDoc,
+                        ...salonRawSocialFields(salonDoc, access.isUnlocked),
+                        contact_number: contact.phone,
+                        whatsapp_number: access.isUnlocked
+                            ? (salonDoc.whatsapp_number || '')
+                            : maskPhone(salonDoc.whatsapp_number || ''),
+                        email: contact.email,
+                        social_links: contact.social_links,
+                    };
+                }
+
+                if (job.contact_person && typeof job.contact_person === 'object') {
+                    job.contact_person = {
+                        ...job.contact_person,
+                        phone: access.isUnlocked
+                            ? (job.contact_person.phone || '')
+                            : maskPhone(job.contact_person.phone || ''),
+                        email: access.isUnlocked
+                            ? (job.contact_person.email || '')
+                            : maskEmail(job.contact_person.email || ''),
+                    };
+                }
+
+                job.is_contact_unlocked = access.isUnlocked;
+                job.contact_lock = lock;
+                return job;
+            })
+        );
+
         res.status(200).json({
             success: true,
-            data: jobs,
+            data,
             total,
             pages: Math.ceil(total / pageSize),
             currentPage: pageNumber
@@ -1484,9 +1619,56 @@ export const getRecommendedJobs = async (req, res) => {
         // Paginate results
         const paginatedJobs = scoredJobs.slice(skip, skip + pageSize);
 
+        const viewerId = req.user?._id || null;
+        const pricePaise = await resolvePrice({ resourceType: SALON_PROFILE_CONTACT });
+
+        const data = await Promise.all(
+            paginatedJobs.map(async (job) => {
+                const salonDoc = job.salon_id && typeof job.salon_id === 'object' ? job.salon_id : null;
+                const salonId = salonDoc?._id || job.salon_id || null;
+                const { access, lock } = await buildSalonViewerContact({ viewerId, salonId, pricePaise });
+                const result = { ...job };
+
+                if (salonDoc) {
+                    const contact = shapeContact({
+                        isUnlocked: access.isUnlocked,
+                        phone: salonDoc.contact_number || salonDoc.whatsapp_number,
+                        email: salonDoc.email,
+                        socialLinks: salonSocialLinks(salonDoc),
+                    });
+                    result.salon_id = {
+                        ...salonDoc,
+                        ...salonRawSocialFields(salonDoc, access.isUnlocked),
+                        contact_number: contact.phone,
+                        whatsapp_number: access.isUnlocked
+                            ? (salonDoc.whatsapp_number || '')
+                            : maskPhone(salonDoc.whatsapp_number || ''),
+                        email: contact.email,
+                        social_links: contact.social_links,
+                    };
+                }
+
+                if (result.contact_person && typeof result.contact_person === 'object') {
+                    result.contact_person = {
+                        ...result.contact_person,
+                        phone: access.isUnlocked
+                            ? (result.contact_person.phone || '')
+                            : maskPhone(result.contact_person.phone || ''),
+                        email: access.isUnlocked
+                            ? (result.contact_person.email || '')
+                            : maskEmail(result.contact_person.email || ''),
+                    };
+                }
+
+                result.is_contact_unlocked = access.isUnlocked;
+                result.contact_lock = lock;
+                return result;
+            })
+        );
+
         res.status(200).json({
             success: true,
-            data: paginatedJobs,
+            data,
             total: scoredJobs.length,
             pages: Math.ceil(scoredJobs.length / pageSize),
             currentPage: pageNumber
@@ -1560,7 +1742,10 @@ function calculateJobMatchScore(candidate, job) {
 export const getJobPostingById = async (req, res) => {
     try {
         const job = await JobPosting.findById(req.params.id)
-            .populate('salon_id', 'salon_name brand_name image_path location contact_number');
+            .populate(
+                'salon_id',
+                'salon_name brand_name image_path location contact_number whatsapp_number email instagram_link facebook_link youtube_link'
+            );
 
         if (!job) {
             return res.status(404).json({ success: false, message: 'Job not found' });
@@ -1583,7 +1768,65 @@ export const getJobPostingById = async (req, res) => {
             job.max_updates = undefined;
         }
 
-        res.status(200).json({ success: true, data: job });
+        // Owners always see their own contact details. Everyone else must
+        // unlock the salon profile first.
+        const pricePaise = isOwner
+            ? 0
+            : await resolvePrice({ resourceType: SALON_PROFILE_CONTACT });
+
+        const { access, lock } = isOwner
+            ? {
+                access: { isUnlocked: true, entitlement: null },
+                lock: await buildContactLock({
+                    resourceType: SALON_PROFILE_CONTACT,
+                    resourceId: ownerSalonId,
+                    isUnlocked: true,
+                }),
+            }
+            : await buildSalonViewerContact({
+                viewerId: req.user?._id || null,
+                salonId: ownerSalonId,
+                pricePaise,
+            });
+
+        const data = job.toObject();
+        const salonDoc = data.salon_id && typeof data.salon_id === 'object' ? data.salon_id : null;
+
+        if (salonDoc) {
+            const contact = shapeContact({
+                isUnlocked: access.isUnlocked,
+                phone: salonDoc.contact_number || salonDoc.whatsapp_number,
+                email: salonDoc.email,
+                socialLinks: salonSocialLinks(salonDoc),
+            });
+            data.salon_id = {
+                ...salonDoc,
+                ...salonRawSocialFields(salonDoc, access.isUnlocked),
+                contact_number: contact.phone,
+                whatsapp_number: access.isUnlocked
+                    ? (salonDoc.whatsapp_number || '')
+                    : maskPhone(salonDoc.whatsapp_number || ''),
+                email: contact.email,
+                social_links: contact.social_links,
+            };
+        }
+
+        if (data.contact_person && typeof data.contact_person === 'object') {
+            data.contact_person = {
+                ...data.contact_person,
+                phone: access.isUnlocked
+                    ? (data.contact_person.phone || '')
+                    : maskPhone(data.contact_person.phone || ''),
+                email: access.isUnlocked
+                    ? (data.contact_person.email || '')
+                    : maskEmail(data.contact_person.email || ''),
+            };
+        }
+
+        data.is_contact_unlocked = access.isUnlocked;
+        data.contact_lock = lock;
+
+        res.status(200).json({ success: true, data });
     } catch (error) {
         res.status(500).json({
             success: false,
@@ -1805,7 +2048,7 @@ export const featureJobPosting = async (req, res) => {
     }
 };
 
-export const getAllJobPost = async () => {
+export const getAllJobPost = async (req, res) => {
     try {
 
         const jobs = await JobPosting.find({})
@@ -1832,15 +2075,63 @@ export const getAllJobPost = async () => {
 // =======================
 // Utility functions
 // =======================
-const maskNumber = (number) => {
-    if (!number) return "";
-    return number.toString();
+const salonSocialLinks = (salon = {}) =>
+    [
+        salon.instagram_link && { platform: 'instagram', url: salon.instagram_link },
+        salon.facebook_link && { platform: 'facebook', url: salon.facebook_link },
+        salon.youtube_link && { platform: 'youtube', url: salon.youtube_link },
+    ].filter(Boolean);
+
+// Raw social columns must be blanked while locked, otherwise the spread of the
+// salon document would leak the very links we masked in `social_links`.
+const salonRawSocialFields = (salon = {}, unlocked = false) => ({
+    instagram_link: unlocked ? (salon.instagram_link || '') : '',
+    facebook_link: unlocked ? (salon.facebook_link || '') : '',
+    youtube_link: unlocked ? (salon.youtube_link || '') : '',
+});
+
+// Build the masked/unmasked salon contact payload for an employee viewer.
+const buildSalonViewerContact = async ({ viewerId, salonId, pricePaise }) => {
+    const access = viewerId && salonId
+        ? await getSalonAccess({ viewerId, salonId })
+        : { isUnlocked: false, entitlement: null };
+
+    const lock = await buildContactLock({
+        resourceType: SALON_PROFILE_CONTACT,
+        resourceId: salonId || 'unknown',
+        isUnlocked: access.isUnlocked,
+        unlockEndpoint: salonId ? unlockEndpointForSalon(salonId) : null,
+        pricePaise: access.isUnlocked ? 0 : pricePaise,
+    });
+
+    return { access, lock };
 };
 
-export const maskName = (name) => {
-    if (!name) return "";
-    return name;
+// Build the masked/unmasked employee contact payload for a salon viewer.
+const buildEmployeeContact = async ({ viewerId, candidate, pricePaise }) => {
+    const access = viewerId
+        ? await getEmployeeAccess({ viewerId, candidateId: candidate._id })
+        : { isUnlocked: false, entitlement: null };
+
+    const lock = await buildContactLock({
+        resourceType: EMPLOYEE_PROFILE_CONTACT,
+        resourceId: candidate._id,
+        isUnlocked: access.isUnlocked,
+        unlockEndpoint: unlockEndpointForEmployee(candidate._id),
+        pricePaise: access.isUnlocked ? 0 : pricePaise,
+    });
+
+    const contact = shapeContact({
+        isUnlocked: access.isUnlocked,
+        phone: candidate.contact_no || candidate.whatsapp_number,
+        email: candidate.email,
+        socialLinks: candidate.portfolio_links,
+    });
+
+    return { access, lock, contact };
 };
+
+export { maskName };
 
 // =======================
 // Candidate side controller
@@ -1861,7 +2152,7 @@ export const getJobRequestsForCandidate = async (req, res) => {
                 select: "job_title job_type salary_range address is_active createdAt",
                 populate: {
                     path: "salon_id",
-                    select: "salon_name brand_name address contact_number whatsapp_number"
+                    select: "salon_name brand_name address contact_number whatsapp_number email instagram_link facebook_link youtube_link"
                 }
             })
             .sort({ createdAt: -1 });
@@ -1874,35 +2165,50 @@ export const getJobRequestsForCandidate = async (req, res) => {
             });
         }
 
+        // Contact details stay masked until the employee unlocks the salon
+        // profile. Acceptance does NOT reveal them for free.
+        const pricePaise = await resolvePrice({ resourceType: SALON_PROFILE_CONTACT });
 
+        const processedData = await Promise.all(
+            jobRequests.map(async (request) => {
+                const data = request.toObject();
+                const salon = data.job_id?.salon_id;
+                const salonId = salon?._id || salon || null;
+                const { access, lock } = await buildSalonViewerContact({
+                    viewerId: req.user._id,
+                    salonId,
+                    pricePaise,
+                });
 
-        // Mask salon details unless status = "Accepted"
-        const processedData = jobRequests.map(req => {
-            const salon = req.job_id?.salon_id;
-
-            let salonName = salon?.salon_name || "";
-            let whatsapp = salon?.whatsapp_number || "";
-            let contact = salon?.contact_number || "";
-
-            if (req.status !== "Accepted") {
-                salonName = maskName(salonName);
-                whatsapp = maskNumber(whatsapp);
-                contact = maskNumber(contact);
-            }
-
-            return {
-                ...req._doc,
-                job_id: {
-                    ...req.job_id._doc,
-                    salon_id: {
-                        ...salon._doc,
-                        salon_name: salonName,
-                        whatsapp_number: whatsapp,
-                        contact_number: contact
-                    }
+                if (salon && typeof salon === 'object') {
+                    const contact = shapeContact({
+                        isUnlocked: access.isUnlocked,
+                        phone: salon.contact_number || salon.whatsapp_number,
+                        email: salon.email,
+                        socialLinks: salonSocialLinks(salon),
+                    });
+                    data.job_id = {
+                        ...(data.job_id || {}),
+                        salon_id: {
+                            ...salon,
+                            ...salonRawSocialFields(salon, access.isUnlocked),
+                            salon_name: access.isUnlocked
+                                ? (salon.salon_name || '')
+                                : maskName(salon.salon_name || ''),
+                            contact_number: contact.phone,
+                            whatsapp_number: access.isUnlocked
+                                ? (salon.whatsapp_number || '')
+                                : maskPhone(salon.whatsapp_number || ''),
+                            email: contact.email,
+                            social_links: contact.social_links,
+                        },
+                        contact_lock: lock,
+                    };
                 }
-            };
-        });
+
+                return data;
+            })
+        );
 
         console.log("processedData", processedData)
         return res.status(200).json({
@@ -1940,7 +2246,7 @@ export const getRequestedCandidatesForSalon = async (req, res) => {
             })
             .populate({
                 path: "candidate_id",
-                select: "name gender skills experience contact_no address"
+                select: "name gender skills experience contact_no address portfolio_links"
             })
             .sort({ createdAt: -1 });
 
@@ -1954,33 +2260,48 @@ export const getRequestedCandidatesForSalon = async (req, res) => {
             });
         }
 
-        // Process candidates
-        const processedData = filteredRequests.map(r => {
-            const candidate = r.candidate_id;
+        // Contact details stay masked until the salon unlocks the employee
+        // profile. Acceptance does NOT reveal them for free.
+        const pricePaise = await resolvePrice({ resourceType: EMPLOYEE_PROFILE_CONTACT });
 
-            let name = candidate?.name || "";
-            let whatsapp = candidate?.contact_no || "";
+        const processedData = await Promise.all(
+            filteredRequests.map(async (request) => {
+                const data = request.toObject();
+                const candidate = data.candidate_id;
 
-            // Mask details unless status = "Accepted"
-            if (r.status !== "Accepted") {
-                name = maskName(name);
-                whatsapp = maskNumber(whatsapp);
-            }
+                if (!candidate || typeof candidate !== 'object') {
+                    data.candidate_id = {
+                        name: '',
+                        whatsapp_number: '',
+                        contact_no: '',
+                        email: '',
+                        social_links: [],
+                        is_unlocked: false,
+                    };
+                    return data;
+                }
 
-            return {
-                ...r.toObject(), // safer than r._doc
-                candidate_id: candidate
-                    ? {
-                          ...candidate.toObject(),
-                          name,
-                          whatsapp_number: whatsapp
-                      }
-                    : {
-                          name,
-                          whatsapp_number: whatsapp
-                      }
-            };
-        });
+                const { access, lock, contact } = await buildEmployeeContact({
+                    viewerId: req.user._id,
+                    candidate,
+                    pricePaise,
+                });
+
+                data.candidate_id = {
+                    ...candidate,
+                    name: access.isUnlocked ? (candidate.name || '') : maskName(candidate.name),
+                    contact_no: contact.phone,
+                    whatsapp_number: contact.phone,
+                    email: contact.email,
+                    social_links: contact.social_links,
+                    portfolio_links: contact.social_links,
+                    is_unlocked: access.isUnlocked,
+                    ...lock,
+                };
+
+                return data;
+            })
+        );
 
         return res.status(200).json({
             success: true,
@@ -2002,6 +2323,110 @@ export const getRequestedCandidatesForSalon = async (req, res) => {
 
 
 
+
+
+// =======================
+// Unlock endpoints (profile contact paywall)
+// =======================
+export const unlockCandidateContact = async (req, res) => {
+    try {
+        const salon = await Salon.findOne({ user_id: req.user._id }).select('_id').lean();
+        if (!salon) {
+            return res.status(403).json({ success: false, message: 'Salon account required to unlock employee profiles' });
+        }
+
+        const { candidateId } = req.params;
+        if (!mongoose.Types.ObjectId.isValid(candidateId)) {
+            return res.status(404).json({ success: false, message: 'Employee profile not found' });
+        }
+        if (!(await employeeProfileExists(candidateId))) {
+            return res.status(404).json({ success: false, message: 'Employee profile not found' });
+        }
+
+        const existing = await getEmployeeAccess({ viewerId: req.user._id, candidateId });
+        if (existing.isUnlocked) {
+            return res.status(409).json({
+                success: false,
+                error: { code: 409, message: 'Employee profile already unlocked' },
+            });
+        }
+
+        const pricePaise = await resolvePrice({ resourceType: EMPLOYEE_PROFILE_CONTACT, resourceId: candidateId });
+        const result = await unlockEmployeeProfile({
+            viewerId: req.user._id,
+            candidateId,
+            meta: { salonId: String(salon._id), source: 'jobpost_candidate_unlock' },
+        });
+
+        return res.json({
+            success: true,
+            data: {
+                ...result,
+                is_unlocked: true,
+                entitlement_id: result.entitlement?._id || null,
+                wallet_txn_id: result.entitlement?.wallet_txn_id || result.transaction?.txnId || null,
+                wallet_balance_paise: result.wallet?.balance ?? null,
+                unlock_price_paise: pricePaise,
+            },
+        });
+    } catch (error) {
+        const code = error?.code || error?.statusCode || 500;
+        return res.status(code).json({
+            success: false,
+            error: { code, message: code >= 500 ? 'Internal Server Error' : error.message },
+        });
+    }
+};
+
+export const unlockJobSalonContact = async (req, res) => {
+    try {
+        if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+            return res.status(404).json({ success: false, message: 'Job not found' });
+        }
+        const job = await JobPosting.findById(req.params.id).select('salon_id').lean();
+        if (!job) {
+            return res.status(404).json({ success: false, message: 'Job not found' });
+        }
+
+        const salonId = job.salon_id?._id || job.salon_id;
+        if (!salonId || !(await salonProfileExists(salonId))) {
+            return res.status(404).json({ success: false, message: 'Salon not found for this job' });
+        }
+
+        const existing = await getSalonAccess({ viewerId: req.user._id, salonId });
+        if (existing.isUnlocked) {
+            return res.status(409).json({
+                success: false,
+                error: { code: 409, message: 'Salon contact already unlocked' },
+            });
+        }
+
+        const pricePaise = await resolvePrice({ resourceType: SALON_PROFILE_CONTACT, resourceId: salonId });
+        const result = await unlockSalonProfile({
+            viewerId: req.user._id,
+            salonId,
+            meta: { jobId: String(job._id), source: 'jobpost_salon_unlock' },
+        });
+
+        return res.json({
+            success: true,
+            data: {
+                ...result,
+                is_unlocked: true,
+                entitlement_id: result.entitlement?._id || null,
+                wallet_txn_id: result.entitlement?.wallet_txn_id || result.transaction?.txnId || null,
+                wallet_balance_paise: result.wallet?.balance ?? null,
+                unlock_price_paise: pricePaise,
+            },
+        });
+    } catch (error) {
+        const code = error?.code || error?.statusCode || 500;
+        return res.status(code).json({
+            success: false,
+            error: { code, message: code >= 500 ? 'Internal Server Error' : error.message },
+        });
+    }
+};
 
 
 const sendNOtification = async (candidateId, jobId, title, message) => {
