@@ -42,6 +42,7 @@ import { AppError } from '../../core/errorHandler.js';
 // Public listings only show jobs whose posting fee has been paid. Documents
 // created before the paywall existed have no `payment_status`; treat those as
 // already paid so live listings never disappear during rollout.
+
 const PAID_JOB_CONDITION = {
     $or: [
         { payment_status: 'PAID' },

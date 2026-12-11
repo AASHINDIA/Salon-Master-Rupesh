@@ -7,6 +7,31 @@ const FranchiseListSchema = new mongoose.Schema(
             ref: "User",         
             index: true,
         },
+        // Staff member (admin/superadmin/sales) who created the listing on
+        // behalf of the business owner.
+        createdBy: {
+            type: mongoose.Schema.Types.ObjectId,
+            ref: "User",
+            index: true,
+        },
+        // Canonical phone used to resolve the owner account across formatting
+        // variants (98765..., 098765..., +9198765...).
+        phoneNormalized: {
+            type: String,
+            index: true,
+            trim: true,
+        },
+        // An owner account is unverified until the phone holder logs in with
+        // OTP. Unverified listings stay public but keep contact details masked.
+        verificationStatus: {
+            type: String,
+            enum: ["unverified", "verified"],
+            default: "unverified",
+            index: true,
+        },
+        verifiedAt: {
+            type: Date,
+        },
         fullName: {
             type: String,
             required: true,

@@ -23,11 +23,17 @@ const generateInvoiceNo = async () => {
 const getPlanPrice = (plan) =>
     plan.discount > 0 ? plan.price - (plan.price * plan.discount) / 100 : plan.price;
 
-const validateListingOwnership = (listing, userId) => {
+const validateListingOwnership = (listing, userId, requester) => {
     if (!listing) {
         return { error: { status: 404, message: "Listing not found" } };
     }
-    if (listing.userId.toString() !== userId.toString()) {
+
+    const isOwner = String(listing.userId) === String(userId);
+    const isCreator = listing.createdBy && String(listing.createdBy) === String(userId);
+    const isAdmin = requester && ["admin", "superadmin"].includes(requester.domain_type);
+
+    // A listing may be created (and paid for) by staff on behalf of the owner.
+    if (!isOwner && !isCreator && !isAdmin) {
         return { error: { status: 403, message: "Not authorized for this listing" } };
     }
     return { error: null };
@@ -96,7 +102,7 @@ export const createListingOrder = async (req, res) => {
         }
 
         const listing = await SellerListing.findById(listingId);
-        const { error: ownerError } = validateListingOwnership(listing, userId);
+        const { error: ownerError } = validateListingOwnership(listing, userId, req.user);
         if (ownerError) {
             return res.status(ownerError.status).json({ success: false, message: ownerError.message });
         }
@@ -297,7 +303,7 @@ export const updateSellerListing = async (req, res) => {
         }
 
         const listing = await SellerListing.findById(listingId);
-        const { error: ownerError } = validateListingOwnership(listing, userId);
+        const { error: ownerError } = validateListingOwnership(listing, userId, req.user);
         if (ownerError) {
             return res.status(ownerError.status).json({ success: false, message: ownerError.message });
         }

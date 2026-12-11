@@ -38,12 +38,14 @@ import jobPostQuotaAdminRoutes from './modules/jobpost/admin/routes.js';
 // ---------------------------
 // Route definitions
 // ---------------------------
-import TraningV from './Route/Trangin/Trangin.js';
+// Training system (courses, lessons, providers). Replaces the old /TraningVideos + /tranging routes.
+import trainingRoutes from './Route/Training/training.routes.js';
 import authRout from './Route/authRoute/authRoute.js';
 import CategoryRuoute from './Route/Compony/Category.js';
 import ProductRuoute from './Route/Compony/ProductRoute.js';
 
-import TraningVideos from './Route/SuperAdmin/TraningVideosRoute/TraningVideosRoute.js';
+// Old training video API (kept on disk for the paywall/admin dashboard, no longer mounted).
+// import TraningVideos from './Route/SuperAdmin/TraningVideosRoute/TraningVideosRoute.js';
 import candidate from './Route/Worker/candidateRoutes.js';
 import salon from './Route/Salon/salonRoutes.js';
 import claimReview from './Route/Salon/claimReviewRoutes.js';
@@ -178,7 +180,7 @@ app.use('/api/v1/paywall', paywallRoutes);
 // 🏠 Application Routes
 // ---------------------------
 app.use('/api/v1/auth', authRout);
-app.use('/api/v1/tranging', TraningV);
+app.use('/api/v1/training', trainingRoutes);
 app.use('/api/v1/paymentroute', paymentroute);
 app.use('/api/v1/leadsdata', leadsdatasalonemp);
 app.use('/api/v1/permission', PremissionRoute);
@@ -189,7 +191,8 @@ app.use('/api/v1/listing-plan', listingPlanRoute);
 app.use('/api/v1/category', CategoryRuoute);
 app.use('/api/v1/product', ProductRuoute);
 
-app.use('/api/v1/TraningVideos', TraningVideos);
+// Replaced by /api/v1/training (see Route/Training/training.routes.js).
+// app.use('/api/v1/TraningVideos', TraningVideos);
 app.use('/api/v1/candidate', candidate);
 app.use('/api/v1/salon', salon);
 app.use('/api/v1/admin', claimReview);

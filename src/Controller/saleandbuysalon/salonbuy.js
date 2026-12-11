@@ -8,6 +8,11 @@ import franchise from "../../Modal/franchise/franchise.js";
 import SellerListing from "../../Modal/sales/SellerListing.js";
 import { uploadToCloudinary } from "../../Utils/imageUpload.js";
 import ListingInterestSchema from "../../Modal/InterstedSchema/ListingInterestSchema.js";
+import {
+    canCreateListing,
+    resolveListingOwner,
+    ListingOwnerError,
+} from "../../services/listingOwnerService.js";
 
 export const getDetails = async (req, res) => {
     try {
@@ -290,16 +295,14 @@ export const getCommonSellerProfile = async (req, res) => {
 
 export const createSellerListing = async (req, res) => {
     try {
-        const userId = req.user.id;
-        const user = await User.findById(userId);
-        if (!user) {
-            return res.status(404).json({
+        const actorId = req.user?._id || req.user?.id;
+
+        if (!canCreateListing(req.user)) {
+            return res.status(403).json({
                 success: false,
-                message: "User not found",
+                message: "You are not allowed to create this listing",
             });
         }
-
-        const isPrivilegedUser = ["admin", "superadmin"].includes(user.domain_type);
 
         const {
             fullName,
@@ -319,12 +322,15 @@ export const createSellerListing = async (req, res) => {
         } = req.body;
 
         // Validate required fields
-        if (!fullName  || !phoneNumber  || !shopName || !heading ) {
+        if (!fullName || !phoneNumber || !shopName || !heading) {
             return res.status(400).json({
                 success: false,
-                message: "Required fields are missing or terms not accepted",
+                message: "Required fields (fullName, phoneNumber, shopName, heading) are missing",
             });
         }
+
+        // The creator's role decides whether the listing may go live directly.
+        const isPrivilegedUser = ["admin", "superadmin"].includes(req.user.domain_type);
 
         // Non-privileged users can only set 'pending' or 'inactive'; admins/superadmins may also go 'active' directly
         const allowedStatuses = isPrivilegedUser
@@ -337,6 +343,33 @@ export const createSellerListing = async (req, res) => {
                 message: isPrivilegedUser
                     ? "status must be 'pending', 'inactive', or 'active'"
                     : "status must be 'pending' or 'inactive'; listing becomes 'active' only after payment",
+            });
+        }
+
+        // Resolve the business owner from the phone number, not the creator.
+        const { user: owner, created, phoneNormalized } = await resolveListingOwner({
+            phoneNumber,
+            fullName,
+            shopName,
+            email,
+            domain: "sales",
+        });
+
+        // Same owner + phone + heading is treated as the same business listing.
+        const duplicate = await SellerListing.findOne({
+            userId: owner._id,
+            phoneNormalized,
+            heading: String(heading).trim(),
+        })
+            .select("_id")
+            .lean();
+
+        if (duplicate && req.body.force !== true) {
+            return res.status(409).json({
+                success: false,
+                code: "DUPLICATE_LISTING",
+                message: "This listing already exists for this business number",
+                data: { id: duplicate._id },
             });
         }
 
@@ -359,8 +392,14 @@ export const createSellerListing = async (req, res) => {
             finalStatus = status === "inactive" ? "inactive" : "pending";
         }
 
+        const isOwnerVerified = Boolean(owner.otp_verified);
+
         const newListing = new SellerListing({
-            userId,
+            userId: owner._id,
+            createdBy: actorId,
+            phoneNormalized,
+            verificationStatus: isOwnerVerified ? "verified" : "unverified",
+            verifiedAt: isOwnerVerified ? new Date() : undefined,
             fullName,
             idDetails,
             phoneNumber,
@@ -372,7 +411,7 @@ export const createSellerListing = async (req, res) => {
             short_description,
             address,
             country,
-            contactVisibility: contactVisibility || 'public',
+            contactVisibility: contactVisibility || "public",
             advertisementDetails,
             advertisementImages,
             termsAccepted,
@@ -386,8 +425,17 @@ export const createSellerListing = async (req, res) => {
                 ? "Seller listing created and activated successfully."
                 : "Seller listing created successfully. Payment required to activate the listing.",
             data: newListing,
+            ownerCreated: created,
+            verificationStatus: newListing.verificationStatus,
         });
     } catch (error) {
+        if (error instanceof ListingOwnerError) {
+            return res.status(error.status).json({
+                success: false,
+                code: error.code,
+                message: error.message,
+            });
+        }
         console.error("Error in createSellerListing:", error);
         return res.status(500).json({
             success: false,
@@ -411,17 +459,12 @@ export const getSellerListingsByUser = async (req, res) => {
         const userId = req.user.id; // from JWT auth
         const { search = "", fromDate, toDate, page = 1, limit = 10, sort = "latest" } = req.query;
 
-        // Step 1: Find Common Seller by userId
-        const commonSeller = await CommonSeller.findOne({ userId });
-        if (!commonSeller) {
-            return res.status(404).json({
-                success: false,
-                message: "Seller profile not found",
-            });
-        }
+        // Step 1: The listing owner may not have a CommonSeller profile yet.
+        // Listings are owned directly by the user id, so the profile is optional.
+        const commonSeller = await CommonSeller.findOne({ userId }).lean();
 
         // Step 2: Build filter object
-        const filter = { userId: commonSeller.userId };
+        const filter = { userId };
 
         // Show only ACTIVE + NON-EXPIRED listings (pending/inactive unpaid listings are hidden)
         const now = new Date();
@@ -472,6 +515,7 @@ export const getSellerListingsByUser = async (req, res) => {
             total,
             currentPage: Number(page),
             totalPages: Math.ceil(total / Number(limit)),
+            profileExists: Boolean(commonSeller),
             data: listings,
         });
     } catch (error) {

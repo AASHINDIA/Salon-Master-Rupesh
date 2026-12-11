@@ -11,7 +11,9 @@ import {
     getUserSubDomain,
     getBuyerProfile,
     adminSendOtp,
-    adminVerifyOtp
+    adminVerifyOtp,
+    sendLoginOtp,
+    verifyLoginOtp
 } from '../../Controller/AuthController/authController.js';
 import { addUser } from '../../Controller/AddUser/AddUser.js';
 import { protect, authorizeDomain } from '../../Middlewares/authMiddleware/auth.js';
@@ -35,5 +37,9 @@ router.post('/refresh-token', refreshToken);
 // Admin OTP login (seamless WhatsApp OTP)
 router.post('/admin/send-otp', adminSendOtp);
 router.post('/admin/verify-otp', adminVerifyOtp);
+
+// OTP-only login for business listing owners (password-less placeholder accounts)
+router.post('/otp/send', sendLoginOtp);
+router.post('/otp/verify', verifyLoginOtp);
 
 export default router;

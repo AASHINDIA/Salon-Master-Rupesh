@@ -2,7 +2,32 @@ import FranchiseList from "../../Modal/franchise/FranchiseList.js";
 import TraningList from "../../Modal/traininginstitute/TraningList.js";
 import SellerListing from "../../Modal/sales/SellerListing.js";
 import { uploadToCloudinary } from "../../Utils/imageUpload.js";
+import { resolveListingOwner } from "../../services/listingOwnerService.js";
 import { Parser } from 'json2csv';
+
+/**
+ * If an admin edits a listing's business number, move ownership to the account
+ * that owns the new number (creating a placeholder when needed).
+ */
+const applyPhoneOwnerChange = async (updateData, listing, domain) => {
+    const nextPhone = updateData.phoneNumber;
+    if (!nextPhone || String(nextPhone).trim() === String(listing.phoneNumber || '').trim()) {
+        return;
+    }
+
+    const { user, phoneNormalized } = await resolveListingOwner({
+        phoneNumber: nextPhone,
+        fullName: updateData.fullName || listing.fullName,
+        shopName: updateData.shopName || listing.shopName,
+        email: updateData.email || listing.email,
+        domain,
+    });
+
+    updateData.userId = user._id;
+    updateData.phoneNormalized = phoneNormalized;
+    updateData.verificationStatus = user.otp_verified ? 'verified' : 'unverified';
+    if (user.otp_verified) updateData.verifiedAt = new Date();
+};
 
 // FranchiseList Controllers
 export const getAllFranchiseLists = async (req, res) => {
@@ -35,7 +60,8 @@ export const getAllFranchiseLists = async (req, res) => {
 
         if (exportOption === 'true') {
             const fields = [
-                'userId', 'fullName', 'idDetails', 'phoneNumber', 'email', 'shopName',
+                'userId', 'createdBy', 'phoneNormalized', 'verificationStatus', 'verifiedAt',
+                'fullName', 'idDetails', 'phoneNumber', 'email', 'shopName',
                 'status', 'heading', 'description', 'short_description', 'address',
                 'country', 'contactVisibility',
                 'advertisementDetails', 'advertisementImages', 'termsAccepted',
@@ -122,6 +148,7 @@ export const updateFranchiseList = async (req, res) => {
         }
 
         updateData.advertisementImages = advertisementImages;
+        await applyPhoneOwnerChange(updateData, listing, 'franchise');
 
         const updatedListing = await FranchiseList.findByIdAndUpdate(id, updateData, { new: true, runValidators: true });
 
@@ -229,7 +256,8 @@ export const getAllTraningLists = async (req, res) => {
 
         if (exportOption === 'true') {
             const fields = [
-                'userId', 'fullName', 'idDetails', 'phoneNumber', 'email', 'shopName',
+                'userId', 'createdBy', 'phoneNormalized', 'verificationStatus', 'verifiedAt',
+                'fullName', 'idDetails', 'phoneNumber', 'email', 'shopName',
                 'status', 'heading', 'description', 'short_description', 'address',
                 'country', 'contactVisibility',
                 'advertisementDetails', 'advertisementImages', 'termsAccepted',
@@ -316,6 +344,7 @@ export const updateTraningList = async (req, res) => {
         }
 
         updateData.advertisementImages = advertisementImages;
+        await applyPhoneOwnerChange(updateData, listing, 'training');
 
         const updatedListing = await TraningList.findByIdAndUpdate(id, updateData, { new: true, runValidators: true });
 
@@ -423,7 +452,8 @@ export const getAllSellerListings = async (req, res) => {
 
         if (exportOption === 'true') {
             const fields = [
-                'userId', 'fullName', 'idDetails', 'phoneNumber', 'email', 'shopName',
+                'userId', 'createdBy', 'phoneNormalized', 'verificationStatus', 'verifiedAt',
+                'fullName', 'idDetails', 'phoneNumber', 'email', 'shopName',
                 'status', 'heading', 'description', 'short_description', 'address',
                 'country', 'contactVisibility',
                 'advertisementDetails', 'advertisementImages', 'termsAccepted',
@@ -510,6 +540,7 @@ export const updateSellerListing = async (req, res) => {
         }
 
         updateData.advertisementImages = advertisementImages;
+        await applyPhoneOwnerChange(updateData, listing, 'sales');
 
         const updatedListing = await SellerListing.findByIdAndUpdate(id, updateData, { new: true, runValidators: true });
 

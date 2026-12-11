@@ -15,12 +15,19 @@ const UserSchema = new mongoose.Schema({
     password: {
         type: String,
         required: function () {
-            // Imported salon profiles exist only as claim placeholders until the
-            // business owner sets a password through the OTP claim flow.
-            return this.auth_provider === 'local' && !this.imported;
+            // Imported profiles and OTP-only listing owners are password-less
+            // placeholders until the owner sets one (which stays optional).
+            return this.auth_provider === 'local' && !this.imported && !this.otp_only;
         },
     },
     imported: {
+        type: Boolean,
+        default: false,
+        index: true,
+    },
+    // Account created from a classified listing phone number. It signs in with
+    // OTP only and never needs a password.
+    otp_only: {
         type: Boolean,
         default: false,
         index: true,
@@ -50,6 +57,7 @@ const UserSchema = new mongoose.Schema({
     },
     whatsapp_number: {
         type: String,
+        index: true,
     },
     otp_verified: {
         type: Boolean,

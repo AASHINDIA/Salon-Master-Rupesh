@@ -1,6 +1,11 @@
 import TraningList from "../../Modal/traininginstitute/TraningList.js";
 import FranchiseList from "../../Modal/franchise/FranchiseList.js";
 import SellerListing from "../../Modal/sales/SellerListing.js";
+import {
+    canCreateListing,
+    resolveListingOwner,
+    ListingOwnerError,
+} from "../../services/listingOwnerService.js";
 
 // controllers/franchiseController.js
 import mongoose from "mongoose";
@@ -12,10 +17,26 @@ import ListingInterestSchema from "../../Modal/InterstedSchema/ListingInterestSc
 import { maskPhone, maskEmail } from "../../Utils/maskContact.js";
 import { getPremiumStatus } from "../../Utils/premium.js";
 
-// creating Listing For
-export const createTraningList = async (req, res) => {
+// ---------------------------------------------------------------------------
+// Creating classified listings
+//
+// A listing always belongs to the owner of the business phone number:
+//   - an existing account (any role) is reused unchanged
+//   - otherwise a password-less, OTP-only account is created first
+// The admin/staff member creating the listing is stored in `createdBy`.
+// ---------------------------------------------------------------------------
+
+const createClassifiedListing = async (Model, req, res, { domain, categoryLabel }) => {
     try {
-        const userId = req.user.id;
+        const actorId = req.user?._id || req.user?.id;
+
+        if (!canCreateListing(req.user)) {
+            return res.status(403).json({
+                success: false,
+                message: "You are not allowed to create this listing",
+            });
+        }
+
         const {
             fullName,
             idDetails,
@@ -33,102 +54,46 @@ export const createTraningList = async (req, res) => {
             termsAccepted,
         } = req.body;
 
-        // Validate required fields
-        if (!fullName || !phoneNumber  || !shopName || !status || !heading ) {
+        if (!fullName || !phoneNumber || !email || !shopName || !status || !heading) {
             return res.status(400).json({
                 success: false,
-                message: "Required fields are missing or terms not accepted",
+                message:
+                    "Required fields (fullName, phoneNumber, email, shopName, status, heading) are missing",
             });
         }
 
-
-
         if (!["active", "inactive"].includes(status)) {
-            return res.status(400).json({ success: false, message: "status must be 'active' or 'inactive'" });
-        }
-
-
-        // Upload advertisement images if provided
-        let advertisementImages = [];
-        if (req.files && req.files.length > 0) {
-            for (let file of req.files) {
-                const uploadResult = await uploadToCloudinary(file.buffer, "seller-listings");
-                advertisementImages.push(uploadResult.secure_url);
-            }
-        }
-
-        // Create new listing
-        const newListing = new TraningList({
-            userId,
-            fullName,
-            idDetails,
-            phoneNumber,
-            email,
-            shopName,
-            status,
-            heading,
-            description,
-            short_description,
-            address,
-            country,
-            contactVisibility: contactVisibility || 'public',
-            advertisementDetails,
-            advertisementImages,
-            termsAccepted,
-        });
-
-        await newListing.save();
-
-        return res.status(201).json({
-            success: true,
-            message: "Seller listing created successfully",
-            data: newListing,
-        });
-    } catch (error) {
-        console.error("Error in createSellerListing:", error);
-        return res.status(500).json({
-            success: false,
-            message: "Server error",
-            error: error.message,
-        });
-    }
-};
-
-
-
-export const createFranchiseList = async (req, res) => {
-    try {
-        const userId = req.user.id;
-        const {
-            fullName,
-            idDetails,
-            phoneNumber,
-            email,
-            shopName,
-            status,
-            heading,
-            description,
-            short_description,
-            address,
-            country,
-            contactVisibility,
-            advertisementDetails,
-            termsAccepted,
-        } = req.body;
-
-        // Validate required fields
-        if (!fullName  || !phoneNumber  || !shopName || !status || !heading ) {
             return res.status(400).json({
                 success: false,
-                message: "Required fields are missing or terms not accepted",
+                message: "status must be 'active' or 'inactive'",
             });
         }
 
+        // Resolve the business owner from the phone number, not the creator.
+        const { user: owner, created, phoneNormalized } = await resolveListingOwner({
+            phoneNumber,
+            fullName,
+            shopName,
+            email,
+            domain,
+        });
 
+        // Same owner + phone + heading is treated as the same business listing.
+        const duplicate = await Model.findOne({
+            userId: owner._id,
+            phoneNormalized,
+            heading: String(heading).trim(),
+        })
+            .select("_id")
+            .lean();
 
-
-        if (!["active", "inactive"].includes(status)) {
-            return res.status(400).json({ success: false, message: "status must be 'active' or 'inactive'" });
+        if (duplicate && req.body.force !== true) {
+            return res.status(409).json({
+                success: false,
+                code: "DUPLICATE_LISTING",
+                message: "This listing already exists for this business number",
+                data: { id: duplicate._id },
+            });
         }
 
         // Upload advertisement images if provided
@@ -140,9 +105,14 @@ export const createFranchiseList = async (req, res) => {
             }
         }
 
-        // Create new listing
-        const newListing = new FranchiseList({
-            userId,
+        const isOwnerVerified = Boolean(owner.otp_verified);
+
+        const newListing = new Model({
+            userId: owner._id,
+            createdBy: actorId,
+            phoneNormalized,
+            verificationStatus: isOwnerVerified ? "verified" : "unverified",
+            verifiedAt: isOwnerVerified ? new Date() : undefined,
             fullName,
             idDetails,
             phoneNumber,
@@ -154,7 +124,7 @@ export const createFranchiseList = async (req, res) => {
             short_description,
             address,
             country,
-            contactVisibility: contactVisibility || 'public',
+            contactVisibility: contactVisibility || "public",
             advertisementDetails,
             advertisementImages,
             termsAccepted,
@@ -164,11 +134,20 @@ export const createFranchiseList = async (req, res) => {
 
         return res.status(201).json({
             success: true,
-            message: "Seller listing created successfully",
+            message: `${categoryLabel} listing created successfully`,
             data: newListing,
+            ownerCreated: created,
+            verificationStatus: newListing.verificationStatus,
         });
     } catch (error) {
-        console.error("Error in createSellerListing:", error);
+        if (error instanceof ListingOwnerError) {
+            return res.status(error.status).json({
+                success: false,
+                code: error.code,
+                message: error.message,
+            });
+        }
+        console.error("Error creating listing:", error);
         return res.status(500).json({
             success: false,
             message: "Server error",
@@ -176,6 +155,18 @@ export const createFranchiseList = async (req, res) => {
         });
     }
 };
+
+export const createTraningList = (req, res) =>
+    createClassifiedListing(TraningList, req, res, {
+        domain: "training",
+        categoryLabel: "Training",
+    });
+
+export const createFranchiseList = (req, res) =>
+    createClassifiedListing(FranchiseList, req, res, {
+        domain: "franchise",
+        categoryLabel: "Franchise",
+    });
 
 // creating and Updating Profile of Listers
 
@@ -426,17 +417,12 @@ const getFilteredListings = async (Model, userId, SellerModel, req, res) => {
         const { search = "", fromDate, toDate, page = 1, limit = 10, sort = "latest" } = req.query;
 
         // Find seller by user ID
-        const commonSeller = await SellerModel.findOne({ userId });
-
-        if (!commonSeller) {
-            return res.status(404).json({
-                success: false,
-                message: "Seller profile not found",
-            });
-        }
+        // A listing owner may not have filled a seller profile yet. Listings are
+        // owned directly by the resolved user id, so the profile row is optional.
+        const commonSeller = SellerModel ? await SellerModel.findOne({ userId }).lean() : null;
 
         // Base filter
-        const filter = { userId: commonSeller.userId };
+        const filter = { userId: userId || commonSeller?.userId };
 
 
         // Date filter (from–to)
@@ -449,11 +435,14 @@ const getFilteredListings = async (Model, userId, SellerModel, req, res) => {
         }
 
 
-        // Search filter (optional: modify fields like title, description, etc.)
+        // Search filter
         if (search.trim()) {
             filter.$or = [
-                { title: { $regex: search, $options: "i" } },
+                { heading: { $regex: search, $options: "i" } },
+                { shopName: { $regex: search, $options: "i" } },
                 { description: { $regex: search, $options: "i" } },
+                { short_description: { $regex: search, $options: "i" } },
+                { address: { $regex: search, $options: "i" } },
             ];
         }
 
@@ -469,7 +458,6 @@ const getFilteredListings = async (Model, userId, SellerModel, req, res) => {
             .skip(skip)
             .limit(Number(limit));
 
-        console.log("listings", listings);
         // Count total for pagination
         const total = await Model.countDocuments(filter);
 
@@ -479,6 +467,7 @@ const getFilteredListings = async (Model, userId, SellerModel, req, res) => {
             total,
             currentPage: Number(page),
             totalPages: Math.ceil(total / Number(limit)),
+            profileExists: Boolean(commonSeller),
             data: listings,
         });
     } catch (error) {
@@ -620,22 +609,27 @@ export const getPublicFranchiseListings = async (Model, req, res) => {
         const queryTime = Date.now() - queryStartTime;
 
 
-        // 🔹 Add interest status to each listing (mask contact if owner chose 'masked')
+        // 🔹 Add interest status to each listing.
+        // Unverified owners stay public but their contact details are masked so
+        // a phone number is never exposed before the holder verifies it.
         const listingsWithInterest = listings.map(listing => {
             const listingId = listing._id.toString();
             const isInterested = userId ? interestedAdIds.includes(listingId) : false;
 
-            const isMasked = listing.contactVisibility === 'masked';
+            // Legacy rows (no verificationStatus yet) are treated as verified
+            // until the backfill migration runs.
+            const isVerifiedOwner = listing.verificationStatus !== 'unverified';
+            const isMasked = listing.contactVisibility === 'masked' || !isVerifiedOwner;
+
             const result = {
                 ...listing,
                 phoneNumber: isMasked ? maskPhone(listing.phoneNumber) : listing.phoneNumber,
                 email: isMasked ? maskEmail(listing.email) : listing.email,
+                isVerifiedOwner,
+                verificationStatus: listing.verificationStatus || 'verified',
                 isInterested,
                 interestStatus: isInterested ? 'interested' : 'not_interested'
             };
-
-            // Debug individual listing interest status
-
 
             return result;
         });
@@ -741,6 +735,17 @@ export const revealListingContact = async (req, res) => {
         }
 
         const isOwner = Boolean(listing.userId && listing.userId.toString() === userId.toString());
+
+        // Never disclose the contact of an owner who has not verified the phone
+        // number yet, regardless of premium status.
+        if (!isOwner && listing.verificationStatus === "unverified") {
+            return res.status(403).json({
+                success: false,
+                code: "OWNER_UNVERIFIED",
+                message: "This listing's owner has not verified the phone number yet.",
+            });
+        }
+
         const premium = await getPremiumStatus(userId);
 
         const directSource = isOwner

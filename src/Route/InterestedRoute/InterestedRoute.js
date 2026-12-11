@@ -1,5 +1,5 @@
 import express from 'express';
-import { getInterestsForUserListings, expressInterest, getUserInterests ,withdrawInterest,getAllInterests,deleteInterest} from '../../Controller/InterestedController/InterestedController.js';
+import { getInterestsForUserListings, getInterestsForAllUserListings, expressInterest, getUserInterests ,withdrawInterest,getAllInterests,deleteInterest} from '../../Controller/InterestedController/InterestedController.js';
 import { protect } from '../../Middlewares/authMiddleware/auth.js';
 const router = express.Router();
 
@@ -8,6 +8,9 @@ const router = express.Router();
 router.post('/express-interest', protect, expressInterest);
 // get all interests expressed by the logged-in user    
 router.get('/getUserInterests', protect, getUserInterests);
+
+// Get every lead/interest across all listings owned by the logged-in user
+router.get('/user-listings', protect, getInterestsForAllUserListings);
 
 // Get interests for all listings of the logged-in user
 router.get('/user-listings/:adId', protect, getInterestsForUserListings);

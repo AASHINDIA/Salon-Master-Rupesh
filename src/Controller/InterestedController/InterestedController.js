@@ -210,6 +210,77 @@ export const getInterestsForUserListings = async (req, res) => {
 
 
 
+// Function to get every interest (lead) across all listings owned by the
+// logged-in user, without requiring a specific adId.
+export const getInterestsForAllUserListings = async (req, res) => {
+    const adUserId = req.user.id;
+    const { page = 1, limit = 10, search = "", category } = req.query;
+
+    try {
+        if (!mongoose.Types.ObjectId.isValid(adUserId)) {
+            return res.status(400).json({ message: 'Invalid adUserId' });
+        }
+
+        const safePage = Math.max(1, Number(page) || 1);
+        const safeLimit = Math.min(100, Math.max(1, Number(limit) || 10));
+
+        const query = { adUserId };
+        if (category && VALID_CATEGORIES.includes(category)) {
+            query.category = category;
+        }
+
+        const populateQuery = () =>
+            ListingInterestSchema.find(query)
+                .populate('adId')
+                .populate('interestedUserId', 'name whatsapp_number email')
+                .sort({ createdAt: -1 })
+                .lean();
+
+        // Search runs across the interested user and the listing heading.
+        if (search) {
+            const rx = new RegExp(String(search).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
+            const all = await populateQuery();
+            const filtered = all.filter(
+                (interest) =>
+                    rx.test(interest.interestedUserId?.name || '') ||
+                    rx.test(interest.interestedUserId?.whatsapp_number || '') ||
+                    rx.test(interest.adId?.heading || '') ||
+                    rx.test(interest.adId?.shopName || '')
+            );
+            const total = filtered.length;
+            const start = (safePage - 1) * safeLimit;
+
+            return res.status(200).json({
+                success: true,
+                page: safePage,
+                limit: safeLimit,
+                total,
+                totalPages: Math.ceil(total / safeLimit),
+                data: filtered.slice(start, start + safeLimit),
+            });
+        }
+
+        const [total, data] = await Promise.all([
+            ListingInterestSchema.countDocuments(query),
+            populateQuery()
+                .skip((safePage - 1) * safeLimit)
+                .limit(safeLimit),
+        ]);
+
+        return res.status(200).json({
+            success: true,
+            page: safePage,
+            limit: safeLimit,
+            total,
+            totalPages: Math.ceil(total / safeLimit),
+            data,
+        });
+    } catch (error) {
+        console.error('Error fetching interests for all user listings:', error.message);
+        return res.status(500).json({ message: 'Server error', error: error.message });
+    }
+};
+
 // Function to withdraw interest from a listing
 export const withdrawInterest = async (req, res) => {
     const { interestId } = req.params;

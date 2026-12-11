@@ -17,6 +17,10 @@ import { sendWhatsAppOtp, verifyWhatsAppOtp } from '../../Utils/whatsapp.js';
 import { getPremiumStatus } from '../../Utils/premium.js';
 import { normalizePhone } from '../../services/jobPostingImport.service.js';
 import { provisionUserWallet } from '../../services/walletProvisioning.js';
+import TraningList from '../../Modal/traininginstitute/TraningList.js';
+import FranchiseList from '../../Modal/franchise/FranchiseList.js';
+import SellerListing from '../../Modal/sales/SellerListing.js';
+import ListingInterest from '../../Modal/InterstedSchema/ListingInterestSchema.js';
 import { loggers } from 'winston';
 
 // Look up a user regardless of how the phone number was formatted
@@ -437,6 +441,10 @@ export const verifyOtp = async (req, res) => {
             }
         }
 
+        // A verified phone also verifies any classified listings owned by this
+        // account, so their contact details can be revealed.
+        await markOwnedListingsVerified(user._id);
+
         return res.status(200).json({
             success: true,
             message: "WhatsApp number verified successfully",
@@ -463,6 +471,188 @@ export const verifyOtp = async (req, res) => {
     }
 };
 
+// ---------------------------------------------------------------------------
+// OTP-only login for business listing owners
+//
+// Listings created by staff resolve the owner account from the business phone
+// number. When no account exists one is created as a password-less, OTP-only
+// placeholder. These endpoints let that owner sign in without a password and
+// immediately access every listing (and lead) tied to the number.
+// ---------------------------------------------------------------------------
+
+// Mark every classified listing owned by this account as verified. Used both
+// by the OTP-only login and the standard OTP verification flow, since both
+// prove that the account owns the phone number.
+const markOwnedListingsVerified = async (userId) => {
+    const update = { $set: { verificationStatus: "verified", verifiedAt: new Date() } };
+    const filter = { userId, verificationStatus: { $ne: "verified" } };
+
+    const [training, franchise, seller] = await Promise.all([
+        TraningList.updateMany(filter, update),
+        FranchiseList.updateMany(filter, update),
+        SellerListing.updateMany(filter, update),
+    ]);
+
+    return (
+        (training.modifiedCount || 0) +
+        (franchise.modifiedCount || 0) +
+        (seller.modifiedCount || 0)
+    );
+};
+
+export const sendLoginOtp = async (req, res) => {
+    try {
+        const { whatsapp_number } = req.body || {};
+
+        const { normalized: normalizedPhone } = normalizePhone(whatsapp_number);
+        if (!normalizedPhone || !/^\d{10,15}$/.test(normalizedPhone)) {
+            return res.status(422).json({ success: false, message: "Invalid WhatsApp number" });
+        }
+
+        const user = await findUserByPhone(whatsapp_number);
+        if (!user) {
+            return res.status(404).json({
+                success: false,
+                code: "NO_ACCOUNT",
+                message: "No account found for this number. Create a listing first.",
+            });
+        }
+
+        if (user.isSuspended) {
+            return res.status(403).json({ success: false, message: "This account has been suspended" });
+        }
+
+        // Prevent OTP spam.
+        const recentOtpTime = new Date(Date.now() - 2 * 60 * 1000);
+        if (user.otp_sent_at && user.otp_sent_at > recentOtpTime && user.otp_expires_at) {
+            return res.status(429).json({
+                success: false,
+                message: "OTP already sent recently. Please wait before requesting another.",
+            });
+        }
+
+        const otp = generateOTP(4, "numeric");
+        const otpResponse = await sendWhatsAppOtp(user.whatsapp_number || normalizedPhone, otp);
+
+        if (!otpResponse?.success) {
+            console.error("WhatsApp OTP failed for listing owner:", otpResponse?.error);
+            return res.status(502).json({
+                success: false,
+                message: "Failed to send OTP via WhatsApp",
+            });
+        }
+
+        if (otpResponse.uid) user.whatsapp_uid = otpResponse.uid;
+        user.otp_code = otp;
+        user.otp_sent_at = new Date();
+        user.otp_expires_at = setOtpExpiry();
+        user.otp_attempts = 0;
+        await user.save();
+
+        const [trainingCount, franchiseCount, sellerCount] = await Promise.all([
+            TraningList.countDocuments({ userId: user._id }),
+            FranchiseList.countDocuments({ userId: user._id }),
+            SellerListing.countDocuments({ userId: user._id }),
+        ]);
+
+        return res.status(200).json({
+            success: true,
+            message: "OTP sent successfully via WhatsApp",
+            data: {
+                whatsapp_number: user.whatsapp_number,
+                otpSent: true,
+                listingsCount: trainingCount + franchiseCount + sellerCount,
+            },
+        });
+    } catch (error) {
+        console.error("Send login OTP error:", error);
+        return res.status(500).json({ success: false, message: "Internal server error" });
+    }
+};
+
+export const verifyLoginOtp = async (req, res) => {
+    try {
+        const { whatsapp_number, otp } = req.body || {};
+
+        const { normalized: normalizedPhone } = normalizePhone(whatsapp_number);
+        if (!normalizedPhone || !/^\d{10,15}$/.test(normalizedPhone)) {
+            return res.status(422).json({ success: false, message: "Invalid WhatsApp number" });
+        }
+        if (!otp || !/^\d{4,6}$/.test(otp)) {
+            return res.status(422).json({ success: false, message: "Invalid OTP format" });
+        }
+
+        const user = await findUserByPhone(whatsapp_number);
+        if (!user) {
+            return res.status(404).json({ success: false, message: "User not found" });
+        }
+
+        if (user.isSuspended) {
+            return res.status(403).json({ success: false, message: "This account has been suspended" });
+        }
+
+        if (!user.isOtpValid()) {
+            return res.status(400).json({ success: false, message: "OTP expired. Request a new one" });
+        }
+
+        if (!user.otp_code || user.otp_code !== otp) {
+            user.otp_attempts += 1;
+            await user.save();
+            return res.status(400).json({
+                success: false,
+                message: "Invalid OTP. Please check and try again",
+                attempts: user.otp_attempts,
+            });
+        }
+
+        const wasVerified = Boolean(user.otp_verified);
+
+        user.otp_verified = true;
+        user.otp_attempts = 0;
+        user.otp_expires_at = null;
+        user.otp_sent_at = null;
+        user.imported = false;
+        // Password-less listing owners keep using OTP. Existing password
+        // accounts are unaffected.
+        if (!user.password) user.otp_only = true;
+
+        const { accessToken, refreshToken } = user.generateTokens();
+        user.access_token = accessToken;
+        user.refresh_token = refreshToken;
+        await user.save();
+
+        // The phone is proven to belong to this account: verify every listing
+        // it owns so contact details can be revealed.
+        const [listingsVerified, leadsCount] = await Promise.all([
+            markOwnedListingsVerified(user._id),
+            ListingInterest.countDocuments({ adUserId: user._id }),
+        ]);
+
+        return res.status(200).json({
+            success: true,
+            message: wasVerified ? "Login successful" : "WhatsApp number verified successfully",
+            data: {
+                accessToken,
+                refreshToken,
+                isNewlyVerified: !wasVerified,
+                listingsVerified,
+                leadsCount,
+                user: {
+                    id: user._id,
+                    name: user.name,
+                    email: user.email,
+                    domain_type: user.domain_type,
+                    whatsapp_number: user.whatsapp_number,
+                    otp_only: user.otp_only,
+                },
+            },
+        });
+    } catch (error) {
+        console.error("Verify login OTP error:", error);
+        return res.status(500).json({ success: false, message: "OTP verification failed" });
+    }
+};
+
 // Request Password Reset
 export const requestPasswordReset = async (req, res) => {
     try {
@@ -486,8 +676,9 @@ export const requestPasswordReset = async (req, res) => {
             });
         }
 
-        // Send OTP via WhatsApp (auto-generated by service)
-        const otpResponse = await sendWhatsAppOtp(user.whatsapp_number);
+        // Send OTP via WhatsApp
+        const otp = generateOTP(4, "numeric");
+        const otpResponse = await sendWhatsAppOtp(user.whatsapp_number, otp);
 
         if (!otpResponse.success) {
             console.error("WhatsApp OTP failed:", otpResponse.error);

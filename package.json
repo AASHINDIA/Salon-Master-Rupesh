@@ -19,6 +19,8 @@
     "docs:fix-headers": "node scripts/generate-docs.js --fix-headers",
     "migrate:wallet-indexes": "node scripts/migrate-wallet-indexes.js",
     "migrate:job-posting-payments": "node scripts/backfill-job-posting-payments.js",
+    "migrate:listing-owners": "node scripts/backfillListingOwners.js",
+    "migrate:training-videos": "node scripts/migrateTrainingVideos.js",
     "seed:paywall": "node scripts/seed-paywall-products.js"
   },
   "dependencies": {
