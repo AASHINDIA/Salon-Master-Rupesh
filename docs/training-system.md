@@ -52,17 +52,108 @@ Management (owner or super admin):
 - `POST /api/v1/training/courses/:courseId/lessons`, `PUT /api/v1/training/courses/:courseId/lessons/reorder`
 - `PUT|DELETE /api/v1/training/lessons/:id`, `/restore`, `/publish`, `/unpublish`
 - `POST /api/v1/training/upload/thumbnail` — multipart field `image` (max 5 MB, image only)
+- `POST /api/v1/training/upload/video` — multipart field `video` (max 512 MB), uploads a lecture to Bunny Stream
 - `POST /api/v1/training/admin/purchases`, `PUT /api/v1/training/admin/purchases/:id/refund` (super admin)
 
 Analytics (super admin; the per-course endpoint uses the normal owner check):
 
 - `GET /api/v1/training/manage/engagement?from=&to=` — platform cards (providers, courses, purchases, revenue, learners, views, likes, comments, completed lessons) plus the top 5 courses by views and by revenue.
 - `GET /api/v1/training/manage/courses/:id/engagement` — one course: views, purchases, revenue, learners, likes, comments, completion and per-lesson stats.
-- `GET /api/v1/training/manage/purchases?status=paid|refunded&courseId=&search=&page=` — purchase list with user and course names.
+- `GET /api/v1/training/manage/purchases?status=paid|refunded&courseId=&search=&page=` — purchase list with user and course names, plus `source` (wallet / razorpay / admin) from the training ledger.
 
 `revenue` is the sum of `Purchase.amount` where `status = "paid"`; refunds stay in the
 collection with `status = "refunded"` and revoke access, so use the sum instead of
 `course.purchasesCount` when showing money.
+
+## Buying a paid course
+
+Purchases are **course-level**: one payment unlocks every paid lecture in that course.
+Free courses (`price = 0` or `category = "free"`) and preview lectures (`lesson.isFree`)
+never require a payment. A paid lecture without access returns `402 PAYMENT_REQUIRED`;
+without a login it returns `401 LOGIN_REQUIRED`.
+
+### Wallet purchase (atomic)
+
+`POST /api/v1/training/courses/:id/purchase/wallet` (logged in)
+
+```json
+{ "expectedAmountPaise": 49900 }
+```
+
+`expectedAmountPaise` is optional. It protects against a price change while the paywall
+is open; a mismatch returns `409 PRICE_CHANGED`.
+
+The endpoint:
+
+1. Rejects missing/draft courses (`404`), free courses (`400 FREE_COURSE`) and an
+   already-active purchase (`200` with `alreadyPurchased: true`).
+2. Checks `balance - heldBalance`; if it is short, returns `402 INSUFFICIENT_FUNDS`
+   with `{ required, available, currency }`.
+3. Debits the wallet and grants the purchase **inside one Mongo transaction** through
+   `debit()` → `onDebit(session)` → `grantAccess({ session })`. Both commit or both roll
+   back, so money can never leave without access.
+4. Returns `{ purchase, wallet, transaction, idempotentReplay }`.
+
+Idempotency and duplicates:
+
+- The wallet uses the unique `(walletId, idempotencyKey)` index; a retry or a double
+  tap replays the same debit instead of charging twice.
+- `Purchase` has a unique `(user, course)` index, so two rows are impossible.
+- `paymentIds` is unique and sparse, so a repeated payment/webhook cannot re-grant.
+- A re-buy after a refund uses a new idempotency key and adds a new `paymentId`; the old
+  purchase row is re-activated (`status = "paid"`), not duplicated.
+- `course.purchasesCount` is incremented only when the purchase row is first created.
+
+### Purchase ledger
+
+Every purchase and refund also writes one row to `TrainingLedgerEntry` in the same
+transaction:
+
+| Field | Meaning |
+| --- | --- |
+| `entryType` | `PURCHASE` or `REFUND` |
+| `source` | `WALLET`, `RAZORPAY` or `ADMIN` |
+| `user`, `course`, `purchase` | references |
+| `amount`, `currency` | rupees |
+| `paymentId`, `walletTxnId` | gateway payment id or wallet transaction id |
+| `createdBy` | admin user for manual grants/refunds |
+
+The unique `key` makes each ledger row idempotent. The wallet's own `Transaction` +
+`LedgerEntry` rows still hold the balance history; the training ledger is the business
+history (who bought what, for how much, refunded or not). The admin purchase list shows
+this `source`.
+
+### Consumer flow
+
+1. `GET /api/v1/training/courses/:id` returns `price`, `purchased` and a `locked` flag
+   per lecture.
+2. A locked lecture returns `402 PAYMENT_REQUIRED` from
+   `GET /api/v1/training/lessons/:id/play`.
+3. Show a paywall with the course price and the wallet balance
+   (`GET /api/v1/wallet`; amounts are paise, divide by 100).
+4. Call `POST /api/v1/training/courses/:id/purchase/wallet`, then retry the play call.
+
+### Manual grant and refund (super admin)
+
+- `POST /api/v1/training/admin/purchases` — comp/support access, writes a `PURCHASE`
+  ledger row with `source = "ADMIN"`. No wallet movement.
+- `PUT /api/v1/training/admin/purchases/:id/refund` — sets `status = "refunded"`,
+  which instantly blocks paid lectures again, and writes a `REFUND` ledger row. A wallet
+  purchase is credited back to the same wallet (a `REFUND` transaction + balance ledger
+  entry) inside the same transaction. Admin grants never took money, and Razorpay
+  refunds must be issued through the gateway, so neither moves wallet money.
+
+### Wallet credit lock
+
+`POST /api/v1/wallet/credit` mints money, so it is now admin-only. Normal users must
+top up through a verified payment flow (Razorpay order → verify → credit). Never expose
+an unverified credit route, or every course becomes free.
+
+### Deployment requirement
+
+`withTransaction` needs a **replica set** (Atlas, or `mongod --replSet`). On a standalone
+MongoDB it logs a warning and runs the work without a transaction, which weakens the
+ACID guarantee. Production must run a replica set.
 
 ## Admin UI
 
@@ -79,10 +170,64 @@ The screens live in `salonmasterAdmin/src/Component/Training/` and call
 
 ## Videos and thumbnails
 
-No video files are stored by this API. A lesson stores `video: { provider, videoId }`:
+A lesson stores `video: { provider, videoId }`.
 
-- `{ "provider": "youtube", "videoId": "https://youtu.be/XXXXXXXXXXX" }` — free/public lessons only (YouTube policy: paid lessons cannot embed YouTube).
-- `{ "provider": "bunny", "videoId": "<Bunny Stream video guid>" }` — paid lessons. Requires `BUNNY_LIBRARY_ID` and `BUNNY_TOKEN_KEY` in `.env`, with embed view token authentication enabled on the Bunny library.
+- `{ "provider": "bunny", "videoId": "<guid>" }` — **paid and free lectures**. This is
+  the only host allowed for paid lectures.
+- `{ "provider": "youtube", "videoId": "https://youtu.be/XXXXXXXXXXX" }` — free/public
+  lessons only. YouTube policy: users must not be charged to watch an embedded YouTube
+  video, so the lesson rules reject `isFree: false` + YouTube.
+
+`videoId` for Bunny accepts a raw GUID or any normal embed/play link
+(`iframe.mediadelivery.net/embed/<library>/<guid>`, `player.mediadelivery.net/...`,
+`video.bunnycdn.com/play/<library>/<guid>`); the server stores just the GUID.
+
+### Upload a lecture to Bunny
+
+`POST /api/v1/training/upload/video` — logged in, owner or super admin.
+Multipart fields:
+
+| Field | Meaning |
+| --- | --- |
+| `video` | the file (MP4/MOV/WebM/MKV), up to **512 MB** |
+| `courseId` | course that will own the lecture (ownership is checked) |
+| `title` | optional Bunny video title |
+
+The API creates the video in the Bunny library, streams the file straight to Bunny,
+and returns:
+
+```json
+{
+  "provider": "bunny",
+  "videoId": "xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx",
+  "durationSeconds": 754,
+  "status": 4,
+  "ready": true,
+  "thumbnail": "https://vz-xxxxx.b-cdn.net/<guid>/thumbnail.jpg"
+}
+```
+
+Bunny encodes asynchronously. The endpoint waits ~25 seconds; if the video is still
+processing it returns `ready: false` and `durationSeconds: null`. The lecture can be
+saved immediately — duration is required only for YouTube, Bunny reports it later.
+Files are written to the OS temp folder and deleted after the upload.
+
+If a reverse proxy (nginx, a load balancer) sits in front of the API, raise its body
+limit for `/api/v1/training/upload/video` (for example `client_max_body_size 512m;`).
+
+Required `.env` for paid video (aliases `BUNNY_STREAM_*` also work):
+
+| Variable | Use |
+| --- | --- |
+| `BUNNY_LIBRARY_ID` | Stream library id |
+| `BUNNY_API_KEY` | server API key, for create/upload |
+| `BUNNY_TOKEN_KEY` | signs playback URLs; enable token authentication on the library |
+| `BUNNY_CDN_HOSTNAME` | optional, for Bunny's generated thumbnail |
+
+Without a `BUNNY_TOKEN_KEY`, the player URL is returned without a token (works only when
+token authentication is disabled on the library). Paid playback requires a library id.
+
+### Capture / thumbnails
 
 Thumbnails and covers are image URLs. `POST /api/v1/training/upload/thumbnail` uploads to
 Cloudinary folder `training-thumbnails` (same folder as the old video system) and returns
@@ -107,7 +252,7 @@ also accepts a pasted image URL, so no upload is required.
 New models are prefixed so they cannot collide with existing ones:
 
 `TrainingProvider`, `TrainingCourse`, `TrainingLesson`, `TrainingLike`, `TrainingComment`,
-`TrainingProgress`, `TrainingView`, `TrainingCoursePurchase`.
+`TrainingProgress`, `TrainingView`, `TrainingCoursePurchase`, `TrainingLedgerEntry`.
 
 `TrainingCoursePurchase` is deliberately not called `TrainingPurchase`, because
 `src/Modal/SuperAdmin/BuyTraning.js` already registers that name.

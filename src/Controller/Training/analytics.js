@@ -4,6 +4,7 @@ import Lesson from '../../Modal/Training/Lesson.js';
 import Provider from '../../Modal/Training/Provider.js';
 import User from '../../Modal/Users/User.js';
 import { Like, Comment, Progress, Purchase } from '../../Modal/Training/Engagement.js';
+import { TrainingLedgerEntry } from '../../models/TrainingLedgerEntry.js';
 import { sendError, assertId, paging, searchRegex, aggregatePage, joinOne } from '../../Utils/training/http.js';
 import { requireAdmin, loadManagedCourse } from '../../Utils/training/access.js';
 
@@ -197,6 +198,22 @@ export const listPurchases = async (req, res) => {
             joinOne(User, 'user', ['name', 'email', 'whatsapp_number']),
             { $unwind: { path: '$course', preserveNullAndEmptyArrays: true } },
             { $unwind: { path: '$user', preserveNullAndEmptyArrays: true } },
+            // Where the money came from (wallet / razorpay / admin grant).
+            {
+                $lookup: {
+                    from: TrainingLedgerEntry.collection.name,
+                    let: { purchaseId: '$_id' },
+                    pipeline: [
+                        { $match: { $expr: { $and: [{ $eq: ['$purchase', '$$purchaseId'] }, { $eq: ['$entryType', 'PURCHASE'] }] } } },
+                        { $project: { _id: 0, source: 1, paymentId: 1, walletTxnId: 1 } },
+                        { $limit: 1 },
+                    ],
+                    as: 'ledger',
+                },
+            },
+            { $unwind: { path: '$ledger', preserveNullAndEmptyArrays: true } },
+            { $addFields: { source: { $ifNull: ['$ledger.source', 'ADMIN'] }, paymentId: '$ledger.paymentId' } },
+            { $project: { ledger: 0 } },
         ], paging(req.query, 20)));
     } catch (error) {
         sendError(res, error);

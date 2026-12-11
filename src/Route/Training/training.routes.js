@@ -2,6 +2,9 @@
 import express from 'express';
 import rateLimit from 'express-rate-limit';
 import multer from 'multer';
+import os from 'os';
+import fs from 'fs';
+import path from 'path';
 import { protect } from '../../Middlewares/authMiddleware/auth.js';
 import { uploadToCloudinary } from '../../Utils/imageUpload.js';
 import * as providers from '../../Controller/Training/provider.js';
@@ -9,10 +12,12 @@ import * as courses from '../../Controller/Training/course.js';
 import * as lessons from '../../Controller/Training/lesson.js';
 import * as social from '../../Controller/Training/engagement.js';
 import * as analytics from '../../Controller/Training/analytics.js';
-import { handle, AppError, assertId } from '../../Utils/training/http.js';
-import { requireAdmin } from '../../Utils/training/access.js';
-import { grantAccess } from '../../Utils/training/purchase.js';
-import { Purchase } from '../../Modal/Training/Engagement.js';
+import * as purchases from '../../Controller/Training/purchase.js';
+import { handle, AppError } from '../../Utils/training/http.js';
+import { requireAdmin, loadManagedCourse } from '../../Utils/training/access.js';
+import { grantAccess, refundPurchase } from '../../Utils/training/purchase.js';
+import { createBunnyVideo, deleteBunnyVideo, uploadBunnyFile, waitForBunnyVideo, bunnyThumbnail } from '../../Utils/training/bunny.js';
+import { withTransaction } from '../../core/transaction.js';
 
 import { errorHandler } from '../../Utils/training/errors.js';
 
@@ -83,6 +88,10 @@ router.get('/me/continue-watching', protect, social.continueWatching);
 // Bought courses (search, pages).
 router.get('/me/purchases', protect, lessons.myPurchases);
 
+// ---- buying a paid course with wallet money ----
+// Atomic: the wallet debit and the purchase commit together.
+router.post('/courses/:id/purchase/wallet', protect, writeLimit, purchases.buyWithWallet);
+
 // ---- management (each controller checks ownership) ----
 router.get('/manage/providers', protect, providers.manageProviders);
 // Create a profile.
@@ -114,6 +123,63 @@ router.post('/upload/thumbnail', protect, imageUpload.single('image'), handle(as
         format: 'webp',
     });
     res.status(201).json({ url: uploaded.secure_url, publicId: uploaded.public_id });
+}));
+
+// Videos are streamed to Bunny from a temp file; never kept on this server.
+const VIDEO_LIMIT = 512 * 1024 * 1024;
+const videoUpload = multer({
+    storage: multer.diskStorage({
+        destination: (req, file, cb) => cb(null, os.tmpdir()),
+        filename: (req, file, cb) => cb(
+            null,
+            `training-${Date.now()}-${Math.round(Math.random() * 1e9)}${path.extname(file.originalname || '') || '.mp4'}`,
+        ),
+    }),
+    limits: { fileSize: VIDEO_LIMIT, files: 1 },
+    fileFilter: (req, file, cb) => {
+        const isVideo = String(file.mimetype).startsWith('video/')
+            || /\.(mp4|mov|m4v|webm|mkv|avi)$/i.test(file.originalname || '');
+        return isVideo ? cb(null, true) : cb(new AppError(400, 'Only video files are allowed'));
+    },
+});
+
+// Upload a lecture to Bunny Stream. Multipart fields:
+//   video    (file, required)
+//   courseId (required; checked against the normal ownership rules)
+//   title    (optional)
+// Paid lectures must be hosted on Bunny (YouTube is blocked by the lesson rules).
+// Returns { provider: "bunny", videoId, durationSeconds, status, ready, thumbnail }.
+router.post('/upload/video', protect, writeLimit, videoUpload.single('video'), handle(async (req, res) => {
+    if (!req.file) throw new AppError(400, 'Send a video file in the "video" field');
+    const tempFile = req.file.path;
+    let created = null;
+    try {
+        const course = await loadManagedCourse(req, req.body?.courseId);
+        if (course.isDeleted) throw new AppError(409, 'Restore the course first');
+
+        created = await createBunnyVideo(req.body?.title || req.file.originalname || course.title);
+        if (!created?.guid) throw new AppError(502, 'Bunny did not return a video id', 'BUNNY_API_ERROR');
+
+        await uploadBunnyFile(created.guid, tempFile);
+        // Encoding may take longer than this request; `ready: false` tells the
+        // admin the lecture is uploaded but still processing.
+        const video = await waitForBunnyVideo(created.guid);
+
+        res.status(201).json({
+            provider: 'bunny',
+            videoId: created.guid,
+            durationSeconds: Number(video?.length) || null,
+            status: Number.isFinite(Number(video?.status)) ? Number(video.status) : null,
+            ready: Number(video?.status) >= 4,
+            thumbnail: bunnyThumbnail(created.guid, video),
+        });
+    } catch (error) {
+        // Do not leave an empty video behind when the upload failed.
+        if (created?.guid) await deleteBunnyVideo(created.guid).catch(() => {});
+        throw error;
+    } finally {
+        await fs.promises.unlink(tempFile).catch(() => {});
+    }
 }));
 
 // Admin/owner course list.
@@ -162,12 +228,20 @@ router.get('/manage/purchases', protect, analytics.listPurchases);
 router.post('/admin/purchases', protect, handle(async (req, res) => {
     requireAdmin(req.user);
     const { userId, courseId, paymentId, amount, expiresAt } = req.body;
-    res.status(201).json(await grantAccess({ userId, courseId, paymentId, amount, expiresAt }));
+    res.status(201).json(await grantAccess({
+        userId, courseId, paymentId, amount, expiresAt,
+        source: 'ADMIN', createdBy: req.user._id,
+    }));
 }));
 router.put('/admin/purchases/:id/refund', protect, handle(async (req, res) => {
     requireAdmin(req.user);
-    const purchase = await Purchase.findByIdAndUpdate(assertId(req.params.id), { status: 'refunded' }, { new: true });
-    if (!purchase) throw new AppError(404, 'Purchase not found');
+    // Refund status, wallet credit (for wallet purchases) and the ledger row
+    // commit together.
+    const purchase = await withTransaction((session) => refundPurchase({
+        purchaseId: req.params.id,
+        createdBy: req.user._id,
+        session,
+    }));
     res.json(purchase);
 }));
 

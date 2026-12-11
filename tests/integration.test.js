@@ -1,5 +1,6 @@
 import request from 'supertest';
 import { User, Wallet, Transaction } from '../src/models/index.js';
+import MainUser from '../src/Modal/Users/User.js';
 import { v4 as uuidv4 } from 'uuid';
 import jwt from 'jsonwebtoken';
 import { config } from '../src/Config/index.js';
@@ -9,6 +10,7 @@ let testUser;
 let testWallet;
 let authToken;
 let adminToken;
+let adminUser;
 
 beforeAll(async () => {
   // Import app - DB is already connected via test setup
@@ -38,12 +40,13 @@ beforeAll(async () => {
     { expiresIn: '1h' }
   );
   
-  const adminUser = await User.create({
+  adminUser = await MainUser.create({
     name: 'Admin User',
     email: `admin-${uuidv4()}@example.com`,
-    phone: '+919876543211',
+    whatsapp_number: '+919876543211',
     whatsappOptIn: false,
-    role: 'ADMIN',
+    domain_type: 'admin',
+    imported: true,
   });
   
   adminToken = jwt.sign(
@@ -57,6 +60,7 @@ afterAll(async () => {
   // Clean up test data
   try {
     await User.deleteMany({ email: /^integration-/ });
+    if (adminUser?._id) await MainUser.deleteOne({ _id: adminUser._id });
     await User.deleteMany({ email: /^admin-/ });
     await Wallet.deleteMany({ userId: testUser._id });
   } catch (e) {
@@ -120,6 +124,7 @@ describe('Wallet API hardening', () => {
   let walletUser;
   let wallet;
   let token;
+  let adminToken;
 
   beforeAll(async () => {
     walletUser = await User.create({
@@ -142,6 +147,12 @@ describe('Wallet API hardening', () => {
       config.jwt.secret,
       { expiresIn: '1h' }
     );
+
+    adminToken = jwt.sign(
+      { id: walletUser._id.toString(), email: walletUser.email, role: 'superadmin' },
+      config.jwt.secret,
+      { expiresIn: '1h' }
+    );
   });
 
   afterAll(async () => {
@@ -153,11 +164,22 @@ describe('Wallet API hardening', () => {
   });
 
   const authHeader = () => ({ Authorization: `Bearer ${token}` });
+  const adminHeader = () => ({ Authorization: `Bearer ${adminToken}` });
+
+  test('rejects a self-credit from a normal user', async () => {
+    const response = await request(app)
+      .post('/api/v1/wallet/credit')
+      .set(authHeader())
+      .send({ amount: 1000, idempotencyKey: 'hardening-credit-denied' })
+      .expect(403);
+
+    expect(response.body.success).toBe(false);
+  }, 20000);
 
   test('replays a credit with the same idempotency key without double-crediting', async () => {
     const first = await request(app)
       .post('/api/v1/wallet/credit')
-      .set(authHeader())
+      .set(adminHeader())
       .send({ amount: 1000, idempotencyKey: 'hardening-credit-1' })
       .expect(200);
 
@@ -166,7 +188,7 @@ describe('Wallet API hardening', () => {
 
     const replay = await request(app)
       .post('/api/v1/wallet/credit')
-      .set(authHeader())
+      .set(adminHeader())
       .send({ amount: 1000, idempotencyKey: 'hardening-credit-1' })
       .expect(200);
 

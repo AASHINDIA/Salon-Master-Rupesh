@@ -13,8 +13,15 @@ const LessonSchema = new Schema({
     },
     // Live class link. A lecture needs a video, a meet link, or both.
     meetLink: { type: String, trim: true, default: null },
-    // Needed only when there is a video.
-    durationSeconds: { type: Number, min: 1, required: function () { return Boolean(this.video?.videoId); } },
+    // YouTube has no reliable duration in the API, so admins must type it.
+    // Bunny reports its own duration after encoding; admins do not need to.
+    durationSeconds: {
+        type: Number,
+        min: 1,
+        required: function () {
+            return this.video?.provider === 'youtube' && Boolean(this.video?.videoId);
+        },
+    },
     thumbnail: { type: String, default: null },
     isFree: { type: Boolean, default: false },
     status: { type: String, enum: ['draft', 'published'], default: 'draft' },

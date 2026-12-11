@@ -28,13 +28,23 @@ const listSchema = Joi.object({
   limit: Joi.number().integer().min(1).max(100).default(20),
 });
 
+// Crediting a wallet mints money: admins/service callers only. Real users top
+// up through a verified gateway flow, never this route.
+const requireAdminRole = (req, res, next) => {
+  const role = String(req.user?.role || '').toLowerCase();
+  if (role !== 'superadmin' && role !== 'admin') {
+    return res.status(403).json({ success: false, error: { code: 403, message: 'Admin only' } });
+  }
+  return next();
+};
+
 // Routes
 router.get('/', authenticate, getWallet);
 router.get('/transactions', authenticate, validateQuery(listSchema), getTransactions);
 router.get('/transactions/:id', authenticate, validateParams(Joi.object({ id: Joi.string().required() })), getTransaction);
 
 router.post('/debit', authenticate, validateBody(amountSchema), debitWallet);
-router.post('/credit', authenticate, validateBody(amountSchema), creditWallet);
+router.post('/credit', authenticate, requireAdminRole, validateBody(amountSchema), creditWallet);
 router.post('/transfer', authenticate, validateBody(transferSchema), transferWallet);
 router.post('/hold', authenticate, validateBody(amountSchema), holdWallet);
 router.post('/hold/:id/release', authenticate, validateBody(holdActionSchema), releaseHold);
