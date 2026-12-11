@@ -95,110 +95,53 @@ const maskName = maskNameUtil;
 
 // ---------------- Salon View ----------------
 export const getJobApplications = async (req, res) => {
-    try {
-        const salon = await Salon.findOne({ user_id: req.user._id });
-        if (!salon) {
-            return res.status(404).json({ success: false, message: "Salon not found" });
-        }
+  try {
+    const salon = await Salon.findOne({ user_id: req.user._id });
+    if (!salon) return res.status(404).json({ success: false, message: 'Salon not found' });
 
-        const job = await JobPosting.findOne({
-            _id: req.params.jobId,
-            salon_id: salon._id,
-        });
-        if (!job) {
-            return res.status(404).json({ success: false, message: "Job not found for this salon" });
-        }
+    const job = await JobPosting.findOne({ _id: req.params.jobId, salon_id: salon._id });
+    if (!job) return res.status(404).json({ success: false, message: 'Job not found for this salon' });
 
-        const { status } = req.query;
-        const query = { job_id: job._id };
-        if (status) query.status = status;
+    const query = { job_id: job._id };
+    if (req.query.status) query.status = req.query.status;
 
-        const rawApplications = await JobApplication.find(query)
-            .populate({
-                path: "candidate_id",
-                select: "name contact_no gender skills experience portfolio_links user_id",
-                populate: { path: "user_id", select: "email" },
-            })
-            .populate({
-                path: "job_id",
-                select: "job_title location",
-            })
-            .sort({ skill_match_score: -1, application_date: -1 });
+    const rows = await JobApplication.find(query)
+      .populate({ path: 'candidate_id', select: 'name gender skills experience' })
+      .sort({ skill_match_score: -1, application_date: -1 });
 
-        // Price is the same for every application of this type (the catalogue
-        // and env default are global), so resolve it once instead of per row.
-        const defaultUnlockPricePaise = await resolvePrice({
-            resourceType: EMPLOYEE_PROFILE_CONTACT,
-        });
+    const price = await resolvePrice({ resourceType: EMPLOYEE_PROFILE_CONTACT });
 
-        // Mask contact details until the salon has paid to unlock the employee
-        // profile. A legacy per-application entitlement is still honoured.
-        // Hiring does NOT reveal contacts for free.
-        const applications = await Promise.all(
-            rawApplications.map(async (app) => {
-                const candidate = app.candidate_id;
+    const data = await Promise.all(rows.map(async (app) => {
+      const c = app.candidate_id;
+      const { isUnlocked } = await getEmployeeAccess({
+        viewerId: salon.user_id, candidateId: c?._id, jobId: job._id,
+      });
 
-                const access = candidate?._id
-                    ? await getEmployeeAccess({ viewerId: salon.user_id, candidateId: candidate._id })
-                    : { isUnlocked: false, entitlement: null };
-                const reveal = access.isUnlocked;
+      return {
+        _id: app._id,
+        candidate_id: c?._id,
+        candidate_name: isUnlocked ? c?.name || '' : maskName(c?.name),
+        gender: c?.gender || '',
+        skills: c?.skills || [],
+        experience: c?.experience || 0,
+        job_title: job.job_title,
+        location: job.location,
+        status: app.status,
+        application_date: app.application_date,
+        skill_match_score: app.skill_match_score,
+        is_unlocked: isUnlocked,
+        unlock_price_paise: isUnlocked ? 0 : price,
+        unlock_endpoint: isUnlocked ? null : `/api/v1/jobapp/applications/${app._id}/unlock`,
+        profile_endpoint: isUnlocked ? `/api/v1/jobapp/applications/${app._id}/profile` : null,
+      };
+    }));
 
-                const email = candidate?.user_id?.email || "";
-                const portfolioLinks = Array.isArray(candidate?.portfolio_links)
-                    ? candidate.portfolio_links
-                    : [];
-
-                const contact = shapeContact({
-                    isUnlocked: reveal,
-                    phone: candidate?.contact_no,
-                    email,
-                    socialLinks: portfolioLinks,
-                });
-
-                const lock = await buildContactLock({
-                    resourceType: EMPLOYEE_PROFILE_CONTACT,
-                    resourceId: candidate?._id,
-                    isUnlocked: reveal,
-                    unlockEndpoint: candidate?._id ? unlockEndpointForEmployee(candidate._id) : null,
-                    pricePaise: reveal ? 0 : defaultUnlockPricePaise,
-                });
-
-                return {
-                    _id: app._id,
-                    candidate_id: candidate?._id,
-                    candidate_name: reveal ? (candidate?.name || "") : maskName(candidate?.name),
-                    whatsapp_number: contact.phone,
-                    email: contact.email,
-                    social_links: contact.social_links,
-                    gender: candidate?.gender || "",
-                    skills: candidate?.skills || [],
-                    experience: candidate?.experience || 0,
-                    job_title: app.job_id?.job_title || "",
-                    location: app.job_id?.location || "",
-                    status: app.status,
-                    application_date: app.application_date,
-                    skill_match_score: app.skill_match_score,
-                    unlocked_via: access.entitlement?.granted_via || null,
-                    ...lock,
-                };
-            })
-        );
-
-        res.status(200).json({
-            success: true,
-            data: applications,
-            total: applications.length,
-        });
-    } catch (error) {
-        console.error("Error fetching applications:", error);
-        res.status(500).json({
-            success: false,
-            message: "Error fetching applications",
-            error: error.message,
-        });
-    }
+    res.json({ success: true, data, total: data.length });
+  } catch (error) {
+    console.error('getJobApplications error:', error);
+    res.status(500).json({ success: false, message: 'Error fetching applications' });
+  }
 };
-
 // ---------------- Candidate View ----------------
 export const getMyApplications = async (req, res) => {
     try {
@@ -440,20 +383,22 @@ export const unlockApplicationContact = async (req, res) => {
         }
 
         const candidateId = application.candidate_id?._id || application.candidate_id;
+        const jobId = application.job_id?._id || application.job_id;
         if (!candidateId) {
             return res.status(404).json({ success: false, message: 'Candidate profile not found' });
         }
 
-        // Already unlocked (either this profile or a legacy application
-        // entitlement)? Return 409 without charging again.
+        // Already unlocked for THIS job? Return 409 without charging again.
+        // Per-job unlock: check specific job, not global candidate unlock.
         const alreadyUnlocked = await getEmployeeAccess({
             viewerId: salon.user_id,
             candidateId,
+            jobId,
         });
         if (alreadyUnlocked.isUnlocked) {
             return res.status(409).json({
                 success: false,
-                error: { code: 409, message: 'Contact already unlocked' }
+                error: { code: 409, message: 'Contact already unlocked for this job' }
             });
         }
 
@@ -465,9 +410,9 @@ export const unlockApplicationContact = async (req, res) => {
         const result = await unlockEmployeeProfile({
             viewerId: salon.user_id,
             candidateId,
+            jobId,
             meta: {
                 applicationId: String(application._id),
-                jobId: String(application.job_id?._id || application.job_id),
                 source: 'job_application_unlock',
             },
         });
@@ -490,4 +435,61 @@ export const unlockApplicationContact = async (req, res) => {
             error: { code, message: code >= 500 ? 'Internal Server Error' : error.message }
         });
     }
+};
+
+
+export const getApplicationProfile = async (req, res) => {
+  try {
+    const { applicationId } = req.params;
+    if (!mongoose.isValidObjectId(applicationId)) {
+      return res.status(400).json({ success: false, message: 'Invalid applicationId' });
+    }
+
+    const salon = await Salon.findOne({ user_id: req.user._id });
+    if (!salon) return res.status(404).json({ success: false, message: 'Salon not found' });
+
+    const application = await JobApplication.findById(applicationId).lean();
+    const ownsJob = application &&
+      await JobPosting.exists({ _id: application.job_id, salon_id: salon._id });
+    if (!ownsJob) return res.status(404).json({ success: false, message: 'Application not found' });
+
+    const { isUnlocked } = await getEmployeeAccess({
+      viewerId: salon.user_id,
+      candidateId: application.candidate_id,
+      jobId: application.job_id,
+    });
+    if (!isUnlocked) {
+      return res.status(403).json({ success: false, message: 'Unlock this profile for this job first' });
+    }
+
+    // Explicit fields only: never send PAN, Aadhaar or ID images
+    const c = await Candidate.findById(application.candidate_id)
+      .select('user_id name image gender location address skills services education certificates expected_salary contact_no portfolio_links available_for_join joining_date')
+      .populate('user_id', 'email')
+      .lean();
+    if (!c) return res.status(404).json({ success: false, message: 'Candidate not found' });
+
+    const { user_id, contact_no, portfolio_links, ...profile } = c;
+
+    res.json({
+      success: true,
+      data: {
+        ...profile,
+        ...shapeContact({
+          isUnlocked: true,
+          phone: contact_no,
+          email: user_id?.email,
+          socialLinks: portfolio_links,
+        }),
+        application_id: application._id,
+        job_id: application.job_id,
+        status: application.status,
+        cover_message: application.cover_message,
+        is_unlocked: true,
+      },
+    });
+  } catch (error) {
+    console.error('getApplicationProfile error:', error);
+    res.status(500).json({ success: false, message: 'Error fetching profile' });
+  }
 };

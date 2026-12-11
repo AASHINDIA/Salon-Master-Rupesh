@@ -173,24 +173,47 @@ export const isExplicitFreePrice = async (resourceType) => {
  * @param {string|import('mongoose').Types.ObjectId} resourceId
  * @returns {Promise<object|null>} Entitlement document (lean) or null
  */
-export const hasAccess = async (ownerId, resourceType, resourceId) => {
-  if (!ownerId || !resourceType || resourceId === undefined || resourceId === null) {
-    return null;
-  }
+// export const hasAccess = async (ownerId, resourceType, resourceId) => {
+//   if (!ownerId || !resourceType || resourceId === undefined || resourceId === null) {
+//     return null;
+//   }
 
-  const entitlement = await Entitlement.findOne({
+//   const entitlement = await Entitlement.findOne({
+//     owner_id: ownerId,
+//     resource_type: resourceType,
+//     resource_id: String(resourceId),
+//     status: 'ACTIVE',
+//   }).lean();
+
+//   if (!entitlement) return null;
+//   if (entitlement.expires_at && new Date(entitlement.expires_at) <= new Date()) {
+//     return null;
+//   }
+//   return entitlement;
+// };
+
+
+export const hasAccess = async (ownerId, resourceType, resourceId, resourceUseId = '', session) => {
+  if (!ownerId || !resourceType || resourceId === undefined || resourceId === null) return null;
+
+  const useId = String(resourceUseId || '');
+  const query = Entitlement.findOne({
     owner_id: ownerId,
     resource_type: resourceType,
     resource_id: String(resourceId),
+    // Exact match on resource_use_id when provided; fallback to ''/null only when not specified
+    resource_use_id: useId ? useId : { $in: ['', null] },
     status: 'ACTIVE',
-  }).lean();
+  });
+  if (session) query.session(session);
 
+  const entitlement = await query.lean();
   if (!entitlement) return null;
-  if (entitlement.expires_at && new Date(entitlement.expires_at) <= new Date()) {
-    return null;
-  }
+  if (entitlement.expires_at && new Date(entitlement.expires_at) <= new Date()) return null;
   return entitlement;
 };
+ 
+
 
 /**
  * Create one Entitlement row. Runs inside the caller's transaction session
@@ -198,14 +221,42 @@ export const hasAccess = async (ownerId, resourceType, resourceId) => {
  * (owner, type, resource) index already exists — callers translate that into
  * an idempotent replay.
  */
+// const createEntitlement = async (
+//   session,
+//   { ownerId, resourceType, resourceId, pricePaise, walletTxnId, externalTxnId, grantedVia, expiresAt, meta }
+// ) => {
+//   const doc = new Entitlement({
+//     owner_id: ownerId,
+//     resource_type: resourceType,
+//     resource_id: String(resourceId),
+//     price_paise: pricePaise,
+//     wallet_txn_id: walletTxnId ? String(walletTxnId) : undefined,
+//     external_txn_id: externalTxnId ? String(externalTxnId) : undefined,
+//     granted_via: grantedVia || 'WALLET',
+//     status: 'ACTIVE',
+//     expires_at: expiresAt || null,
+//     meta: {
+//       resource_type: resourceType,
+//       resource_id: String(resourceId),
+//       ...(meta || {}),
+//     },
+//   });
+//   await doc.save(session ? { session } : undefined);
+//   return doc;
+// };
+
+// const entitlementToObject = (doc) => (doc && typeof doc.toObject === 'function' ? doc.toObject() : doc);
+
+
 const createEntitlement = async (
   session,
-  { ownerId, resourceType, resourceId, pricePaise, walletTxnId, externalTxnId, grantedVia, expiresAt, meta }
+  { ownerId, resourceType, resourceId, resourceUseId = '', pricePaise, walletTxnId, externalTxnId, grantedVia, expiresAt, meta }
 ) => {
   const doc = new Entitlement({
     owner_id: ownerId,
     resource_type: resourceType,
     resource_id: String(resourceId),
+    resource_use_id: String(resourceUseId || ''),
     price_paise: pricePaise,
     wallet_txn_id: walletTxnId ? String(walletTxnId) : undefined,
     external_txn_id: externalTxnId ? String(externalTxnId) : undefined,
@@ -215,6 +266,7 @@ const createEntitlement = async (
     meta: {
       resource_type: resourceType,
       resource_id: String(resourceId),
+      resource_use_id: String(resourceUseId || ''),
       ...(meta || {}),
     },
   });
@@ -223,6 +275,15 @@ const createEntitlement = async (
 };
 
 const entitlementToObject = (doc) => (doc && typeof doc.toObject === 'function' ? doc.toObject() : doc);
+
+const replay = (entitlement) => ({
+  entitlement,
+  amount: Number(entitlement.price_paise) || 0,
+  idempotentReplay: true,
+  free: Number(entitlement.price_paise) === 0,
+  granted_via: entitlement.granted_via,
+  is_unlocked: true,
+}); 
 
 /**
  * Unlock a paid (or free/granted) resource for a user.
@@ -243,10 +304,139 @@ const entitlementToObject = (doc) => (doc && typeof doc.toObject === 'function' 
  * @param {number} [params.pricePaise] Force a price (e.g. 0 for Hired bypass)
  * @returns {Promise<object>} debit result (or `{ entitlement, amount: 0, free: true }`)
  */
+// export const unlock = async ({
+//   ownerId,
+//   resourceType,
+//   resourceId,
+//   extraOnDebit,
+//   grantedVia = 'WALLET',
+//   expiresAt = null,
+//   meta = {},
+//   pricePaise: priceOverride,
+// }) => {
+//   if (!ownerId) throw new AppError(400, 'ownerId is required');
+//   if (!resourceType) throw new AppError(400, 'resourceType is required');
+//   if (resourceId === undefined || resourceId === null || resourceId === '') {
+//     throw new AppError(400, 'resourceId is required');
+//   }
+
+//   // Already unlocked → idempotent replay, never charge again.
+//   const existing = await hasAccess(ownerId, resourceType, resourceId);
+//   if (existing) {
+//     return {
+//       entitlement: existing,
+//       amount: Number(existing.price_paise) || 0,
+//       idempotentReplay: true,
+//       free: Number(existing.price_paise) === 0,
+//       granted_via: existing.granted_via,
+//       is_unlocked: true,
+//     };
+//   }
+
+//   const pricePaise = priceOverride !== undefined
+//     ? Number(priceOverride)
+//     : await resolvePrice({ resourceType, resourceId });
+
+//   if (!Number.isFinite(pricePaise) || pricePaise < 0) {
+//     throw new AppError(400, 'Unable to resolve unlock price for this resource');
+//   }
+//   if (!Number.isInteger(pricePaise)) {
+//     throw new AppError(400, 'Unlock price must be an integer number of paise');
+//   }
+
+//   // --- Free / granted unlock (no wallet movement) ---
+//   if (pricePaise === 0) {
+//     try {
+//       const entitlement = await withTransaction(async (session) => {
+//         const doc = await createEntitlement(session, {
+//           ownerId,
+//           resourceType,
+//           resourceId,
+//           pricePaise: 0,
+//           grantedVia,
+//           expiresAt,
+//           meta,
+//         });
+//         if (typeof extraOnDebit === 'function') {
+//           await extraOnDebit(session, { entitlement: doc, txn: null, wallet: null });
+//         }
+//         return doc;
+//       });
+
+//       return {
+//         entitlement: entitlementToObject(entitlement),
+//         amount: 0,
+//         free: true,
+//         idempotentReplay: false,
+//         granted_via: grantedVia,
+//         is_unlocked: true,
+//       };
+//     } catch (error) {
+//       if (isDuplicateKeyError(error)) {
+//         const again = await hasAccess(ownerId, resourceType, resourceId);
+//         if (again) {
+//           return {
+//             entitlement: again,
+//             amount: 0,
+//             free: true,
+//             idempotentReplay: true,
+//             granted_via: again.granted_via,
+//             is_unlocked: true,
+//           };
+//         }
+//       }
+//       throw error;
+//     }
+//   }
+
+//   // --- Paid unlock ---
+//   await ensureUserWallet(ownerId);
+
+//   const idempotencyKey = `paywall:${resourceType}:${resourceId}:${ownerId}`;
+//   let createdEntitlement = null;
+
+//   const onDebit = async (session, debitResult) => {
+//     createdEntitlement = await createEntitlement(session, {
+//       ownerId,
+//       resourceType,
+//       resourceId,
+//       pricePaise,
+//       walletTxnId: debitResult?.txn?.txnId,
+//       grantedVia,
+//       expiresAt,
+//       meta,
+//     });
+//     if (typeof extraOnDebit === 'function') {
+//       await extraOnDebit(session, { ...(debitResult || {}), entitlement: createdEntitlement });
+//     }
+//   };
+
+//   const result = await debit(ownerId, pricePaise, {
+//     type: 'DEBIT',
+//     referenceType: 'MANUAL',
+//     referenceId: idempotencyKey,
+//     idempotencyKey,
+//     meta: { resourceType, resourceId: String(resourceId), ...(meta || {}) },
+//     onDebit,
+//   });
+
+//   if (!createdEntitlement) {
+//     // A concurrent/concurrent-replay path may have committed the entitlement.
+//     createdEntitlement = await hasAccess(ownerId, resourceType, resourceId);
+//   }
+
+//   return {
+//     ...result,
+//     entitlement: entitlementToObject(createdEntitlement),
+//     is_unlocked: true,
+//   };
+// };
+
 export const unlock = async ({
   ownerId,
   resourceType,
   resourceId,
+  resourceUseId = '',
   extraOnDebit,
   grantedVia = 'WALLET',
   expiresAt = null,
@@ -258,50 +448,31 @@ export const unlock = async ({
   if (resourceId === undefined || resourceId === null || resourceId === '') {
     throw new AppError(400, 'resourceId is required');
   }
+  const useId = String(resourceUseId || '');
 
-  // Already unlocked → idempotent replay, never charge again.
-  const existing = await hasAccess(ownerId, resourceType, resourceId);
-  if (existing) {
-    return {
-      entitlement: existing,
-      amount: Number(existing.price_paise) || 0,
-      idempotentReplay: true,
-      free: Number(existing.price_paise) === 0,
-      granted_via: existing.granted_via,
-      is_unlocked: true,
-    };
-  }
+  const existing = await hasAccess(ownerId, resourceType, resourceId, useId);
+  if (existing) return replay(existing);
 
   const pricePaise = priceOverride !== undefined
     ? Number(priceOverride)
     : await resolvePrice({ resourceType, resourceId });
 
-  if (!Number.isFinite(pricePaise) || pricePaise < 0) {
+  if (!Number.isInteger(pricePaise) || pricePaise < 0) {
     throw new AppError(400, 'Unable to resolve unlock price for this resource');
   }
-  if (!Number.isInteger(pricePaise)) {
-    throw new AppError(400, 'Unlock price must be an integer number of paise');
-  }
 
-  // --- Free / granted unlock (no wallet movement) ---
+  const base = { ownerId, resourceType, resourceId, resourceUseId: useId, pricePaise, grantedVia, expiresAt, meta };
+
+  // Free unlock
   if (pricePaise === 0) {
     try {
       const entitlement = await withTransaction(async (session) => {
-        const doc = await createEntitlement(session, {
-          ownerId,
-          resourceType,
-          resourceId,
-          pricePaise: 0,
-          grantedVia,
-          expiresAt,
-          meta,
-        });
+        const doc = await createEntitlement(session, base);
         if (typeof extraOnDebit === 'function') {
           await extraOnDebit(session, { entitlement: doc, txn: null, wallet: null });
         }
         return doc;
       });
-
       return {
         entitlement: entitlementToObject(entitlement),
         amount: 0,
@@ -312,63 +483,48 @@ export const unlock = async ({
       };
     } catch (error) {
       if (isDuplicateKeyError(error)) {
-        const again = await hasAccess(ownerId, resourceType, resourceId);
-        if (again) {
-          return {
-            entitlement: again,
-            amount: 0,
-            free: true,
-            idempotentReplay: true,
-            granted_via: again.granted_via,
-            is_unlocked: true,
-          };
-        }
+        const again = await hasAccess(ownerId, resourceType, resourceId, useId);
+        if (again) return replay(again);
       }
       throw error;
     }
   }
 
-  // --- Paid unlock ---
+  // Paid unlock
   await ensureUserWallet(ownerId);
 
-  const idempotencyKey = `paywall:${resourceType}:${resourceId}:${ownerId}`;
+  // The job ID must be in the key, otherwise job 2 looks like a repeat of job 1
+  const idempotencyKey = [`paywall:${resourceType}:${resourceId}:${ownerId}`, useId]
+    .filter(Boolean)
+    .join(':');
   let createdEntitlement = null;
-
-  const onDebit = async (session, debitResult) => {
-    createdEntitlement = await createEntitlement(session, {
-      ownerId,
-      resourceType,
-      resourceId,
-      pricePaise,
-      walletTxnId: debitResult?.txn?.txnId,
-      grantedVia,
-      expiresAt,
-      meta,
-    });
-    if (typeof extraOnDebit === 'function') {
-      await extraOnDebit(session, { ...(debitResult || {}), entitlement: createdEntitlement });
-    }
-  };
 
   const result = await debit(ownerId, pricePaise, {
     type: 'DEBIT',
     referenceType: 'MANUAL',
     referenceId: idempotencyKey,
     idempotencyKey,
-    meta: { resourceType, resourceId: String(resourceId), ...(meta || {}) },
-    onDebit,
+    meta: { resourceType, resourceId: String(resourceId), resourceUseId: useId, ...meta },
+    onDebit: async (session, debitResult) => {
+      createdEntitlement = await createEntitlement(session, {
+        ...base,
+        walletTxnId: debitResult?.txn?.txnId,
+      });
+      if (typeof extraOnDebit === 'function') {
+        await extraOnDebit(session, { ...(debitResult || {}), entitlement: createdEntitlement });
+      }
+    },
   });
 
   if (!createdEntitlement) {
-    // A concurrent/concurrent-replay path may have committed the entitlement.
-    createdEntitlement = await hasAccess(ownerId, resourceType, resourceId);
+    createdEntitlement = await hasAccess(ownerId, resourceType, resourceId, useId);
+  }
+  // Never report "unlocked" when no entitlement exists
+  if (!createdEntitlement) {
+    throw new AppError(409, 'Payment found but unlock is not active. Please contact support.');
   }
 
-  return {
-    ...result,
-    entitlement: entitlementToObject(createdEntitlement),
-    is_unlocked: true,
-  };
+  return { ...result, entitlement: entitlementToObject(createdEntitlement), is_unlocked: true };
 };
 
 /**
@@ -381,10 +537,70 @@ export const unlock = async ({
  *
  * @returns {Promise<object>} Entitlement document
  */
+// export const grantEntitlement = async ({
+//   ownerId,
+//   resourceType,
+//   resourceId,
+//   pricePaise = 0,
+//   grantedVia = 'RAZORPAY',
+//   externalTxnId,
+//   expiresAt = null,
+//   meta = {},
+//   session,
+// }) => {
+//   if (!ownerId) throw new AppError(400, 'ownerId is required');
+//   if (!resourceType) throw new AppError(400, 'resourceType is required');
+//   if (resourceId === undefined || resourceId === null || resourceId === '') {
+//     throw new AppError(400, 'resourceId is required');
+//   }
+
+//   const findExisting = async (s) => {
+//     const query = Entitlement.findOne({
+//       owner_id: ownerId,
+//       resource_type: resourceType,
+//       resource_id: String(resourceId),
+//       status: 'ACTIVE',
+//     });
+//     if (s) query.session(s);
+//     const doc = await query.lean();
+//     if (!doc) return null;
+//     if (doc.expires_at && new Date(doc.expires_at) <= new Date()) return null;
+//     return doc;
+//   };
+
+//   const existing = await findExisting(session);
+//   if (existing) return existing;
+
+//   const run = (s) =>
+//     createEntitlement(s, {
+//       ownerId,
+//       resourceType,
+//       resourceId,
+//       pricePaise,
+//       externalTxnId,
+//       grantedVia,
+//       expiresAt,
+//       meta,
+//     });
+
+//   if (session) return run(session);
+
+//   try {
+//     return await withTransaction(run);
+//   } catch (error) {
+//     if (isDuplicateKeyError(error)) {
+//       const again = await findExisting(undefined);
+//       if (again) return again;
+//     }
+//     throw error;
+//   }
+// };
+
 export const grantEntitlement = async ({
   ownerId,
   resourceType,
   resourceId,
+  resourceUseId = '',
   pricePaise = 0,
   grantedVia = 'RAZORPAY',
   externalTxnId,
@@ -398,33 +614,15 @@ export const grantEntitlement = async ({
     throw new AppError(400, 'resourceId is required');
   }
 
-  const findExisting = async (s) => {
-    const query = Entitlement.findOne({
-      owner_id: ownerId,
-      resource_type: resourceType,
-      resource_id: String(resourceId),
-      status: 'ACTIVE',
-    });
-    if (s) query.session(s);
-    const doc = await query.lean();
-    if (!doc) return null;
-    if (doc.expires_at && new Date(doc.expires_at) <= new Date()) return null;
-    return doc;
-  };
+  const find = (s) => hasAccess(ownerId, resourceType, resourceId, resourceUseId, s);
 
-  const existing = await findExisting(session);
+  const existing = await find(session);
   if (existing) return existing;
 
   const run = (s) =>
     createEntitlement(s, {
-      ownerId,
-      resourceType,
-      resourceId,
-      pricePaise,
-      externalTxnId,
-      grantedVia,
-      expiresAt,
-      meta,
+      ownerId, resourceType, resourceId, resourceUseId, pricePaise,
+      externalTxnId, grantedVia, expiresAt, meta,
     });
 
   if (session) return run(session);
@@ -433,11 +631,10 @@ export const grantEntitlement = async ({
     return await withTransaction(run);
   } catch (error) {
     if (isDuplicateKeyError(error)) {
-      const again = await findExisting(undefined);
+      const again = await find();
       if (again) return again;
     }
     throw error;
   }
 };
-
 export default { resolvePrice, isExplicitFreePrice, hasAccess, unlock, grantEntitlement };

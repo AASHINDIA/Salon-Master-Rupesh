@@ -60,51 +60,90 @@ export const salonProfileExists = async (salonId) => {
  * candidate? Only salons can hold application entitlements. We look up the
  * viewer's salon, its jobs, then the applications of the candidate.
  */
-export const getLegacyApplicationEntitlement = async (viewerId, candidateId) => {
-  const cid = toId(candidateId);
-  if (!viewerId || !cid || !mongoose.Types.ObjectId.isValid(cid)) return null;
+// export const getLegacyApplicationEntitlement = async (viewerId, candidateId) => {
+//   const cid = toId(candidateId);
+//   if (!viewerId || !cid || !mongoose.Types.ObjectId.isValid(cid)) return null;
 
-  const salon = await Salon.findOne({ user_id: viewerId }).select('_id').lean();
-  if (!salon) return null;
+//   const salon = await Salon.findOne({ user_id: viewerId }).select('_id').lean();
+//   if (!salon) return null;
 
-  const jobIds = await JobPosting.find({ salon_id: salon._id }).distinct('_id');
-  if (!jobIds.length) return null;
+//   const jobIds = await JobPosting.find({ salon_id: salon._id }).distinct('_id');
+//   if (!jobIds.length) return null;
 
-  const applications = await JobApplication.find({
-    candidate_id: cid,
-    job_id: { $in: jobIds },
-  })
-    .select('_id')
-    .lean();
-  if (!applications.length) return null;
+//   const applications = await JobApplication.find({
+//     candidate_id: cid,
+//     job_id: { $in: jobIds },
+//   })
+//     .select('_id')
+//     .lean();
+//   if (!applications.length) return null;
+
+//   const entitlement = await Entitlement.findOne({
+//     owner_id: viewerId,
+//     resource_type: LEGACY_APPLICATION_CONTACT,
+//     resource_id: { $in: applications.map((app) => String(app._id)) },
+//     status: 'ACTIVE',
+//   }).lean();
+
+//   return notExpired(entitlement) ? entitlement : null;
+// };
+
+
+
+export const getLegacyApplicationEntitlement = async (viewerId, candidateId, jobId) => {
+  if (!viewerId || !candidateId || !jobId) return null;
+
+  const application = await JobApplication.findOne({
+    candidate_id: toId(candidateId),
+    job_id: toId(jobId),
+  }).select('_id').lean();
+  if (!application) return null;
 
   const entitlement = await Entitlement.findOne({
     owner_id: viewerId,
     resource_type: LEGACY_APPLICATION_CONTACT,
-    resource_id: { $in: applications.map((app) => String(app._id)) },
+    resource_id: String(application._id),
     status: 'ACTIVE',
   }).lean();
 
   return notExpired(entitlement) ? entitlement : null;
-};
+}; 
 
 /**
  * Whether `viewerId` may see the full contact details of an employee profile.
  * @returns {Promise<{isUnlocked:boolean, entitlement:object|null, legacy:boolean}>}
  */
-export const getEmployeeAccess = async ({ viewerId, candidateId }) => {
+// export const getEmployeeAccess = async ({ viewerId, candidateId }) => {
+//   const cid = toId(candidateId);
+//   if (!viewerId || !cid) return { isUnlocked: false, entitlement: null, legacy: false };
+
+//   const entitlement = await hasAccess(viewerId, EMPLOYEE_PROFILE_CONTACT, cid);
+//   if (entitlement) return { isUnlocked: true, entitlement, legacy: false };
+
+//   const legacy = await getLegacyApplicationEntitlement(viewerId, cid);
+//   if (legacy) return { isUnlocked: true, entitlement: legacy, legacy: true };
+
+//   return { isUnlocked: false, entitlement: null, legacy: false };
+// };
+
+export const getEmployeeAccess = async ({ viewerId, candidateId, jobId }) => {
   const cid = toId(candidateId);
-  if (!viewerId || !cid) return { isUnlocked: false, entitlement: null, legacy: false };
+  const jid = toId(jobId);
+  const locked = { isUnlocked: false, entitlement: null, legacy: false };
+  if (!viewerId || !cid || !jid) return locked;
 
-  const entitlement = await hasAccess(viewerId, EMPLOYEE_PROFILE_CONTACT, cid);
-  if (entitlement) return { isUnlocked: true, entitlement, legacy: false };
+  const entitlement = await Entitlement.findOne({
+    owner_id: viewerId,
+    resource_type: EMPLOYEE_PROFILE_CONTACT,
+    resource_id: String(cid),
+    resource_use_id: String(jid),
+    status: 'ACTIVE',
+  }).lean();
+  if (notExpired(entitlement)) return { isUnlocked: true, entitlement, legacy: false };
 
-  const legacy = await getLegacyApplicationEntitlement(viewerId, cid);
-  if (legacy) return { isUnlocked: true, entitlement: legacy, legacy: true };
-
-  return { isUnlocked: false, entitlement: null, legacy: false };
+  const legacy = await getLegacyApplicationEntitlement(viewerId, cid, jid);
+  return legacy ? { isUnlocked: true, entitlement: legacy, legacy: true } : locked;
 };
-
 /**
  * Whether `viewerId` may see the full contact details of a salon profile.
  */
@@ -116,14 +155,29 @@ export const getSalonAccess = async ({ viewerId, salonId }) => {
   return { isUnlocked: Boolean(entitlement), entitlement: entitlement || null };
 };
 
-export const unlockEmployeeProfile = async ({ viewerId, candidateId, meta = {} }) => {
+// export const unlockEmployeeProfile = async ({ viewerId, candidateId, meta = {} }) => {
+//   const cid = toId(candidateId);
+//   if (!cid) throw new AppError(400, 'candidateId is required');
+
+//   return unlock({
+//     ownerId: viewerId,
+//     resourceType: EMPLOYEE_PROFILE_CONTACT,
+//     resourceId: String(cid),
+//     meta: { ...meta, candidateId: String(cid), source: meta.source || 'employee_profile' },
+//   });
+// };
+
+
+export const unlockEmployeeProfile = async ({ viewerId, candidateId, jobId, meta = {} }) => {
   const cid = toId(candidateId);
   if (!cid) throw new AppError(400, 'candidateId is required');
+  const jid = toId(jobId);
 
   return unlock({
     ownerId: viewerId,
     resourceType: EMPLOYEE_PROFILE_CONTACT,
     resourceId: String(cid),
+    resourceUseId: jid ? String(jid) : '',
     meta: { ...meta, candidateId: String(cid), source: meta.source || 'employee_profile' },
   });
 };

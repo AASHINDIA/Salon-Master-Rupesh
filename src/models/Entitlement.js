@@ -3,15 +3,16 @@ import mongoose, { Schema, model } from 'mongoose';
 /**
  * One row per paid unlock/purchase of any resource.
  *
- * `(owner_id, resource_type, resource_id)` is unique so the database itself
- * prevents a user from ever being charged twice for the same resource, even
- * if two requests race past the application checks.
+ * `(owner_id, resource_type, resource_id, resource_use_id)` is unique so the
+ * database prevents double-charge for the same resource+job combination.
  */
 const EntitlementSchema = new Schema(
   {
     owner_id: { type: Schema.Types.ObjectId, ref: 'User', required: true },
     resource_type: { type: String, required: true, trim: true },
     resource_id: { type: String, required: true, trim: true },
+    resource_use_id: { type: String, trim: true, default: '' },
+
     price_paise: { type: Number, required: true, min: 0, default: 0 },
     wallet_txn_id: { type: String },
     // Gateway payment id (e.g. Razorpay `pay_xxx`) for direct payments.
@@ -33,7 +34,7 @@ const EntitlementSchema = new Schema(
 );
 
 EntitlementSchema.index(
-  { owner_id: 1, resource_type: 1, resource_id: 1 },
+  { owner_id: 1, resource_type: 1, resource_id: 1, resource_use_id: 1 },
   { unique: true }
 );
 EntitlementSchema.index({ resource_type: 1, resource_id: 1 });

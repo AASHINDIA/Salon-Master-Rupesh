@@ -5,7 +5,8 @@ import {
     getMyApplications,
     updateApplicationStatus,
     scheduleInterview,
-    unlockApplicationContact
+    unlockApplicationContact,
+    getApplicationProfile
 } from '../../Controller/JOB/jobApplicationController.js';
 import { protect } from '../../Middlewares/authMiddleware/auth.js';
 const router = express.Router();
@@ -33,5 +34,6 @@ router.post('/applications/:applicationId/interview', scheduleInterview);
 
 // Unlock application contact (wallet-based)
 router.post('/applications/:applicationId/unlock', unlockApplicationContact);
+router.get('/applications/:applicationId/profile', getApplicationProfile    );
 
 export default router;
