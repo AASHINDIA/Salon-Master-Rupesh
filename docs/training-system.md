@@ -182,6 +182,10 @@ A lesson stores `video: { provider, videoId }`.
 Existing lessons can switch host at any time by editing the lecture and pasting a Bunny
 id/link (or uploading the file).
 
+Lectures can be added before the course is priced: a paid lecture in a course with
+`price = 0` is kept locked (and cannot be bought) until an admin sets a price above 0.
+The price is never required to create or edit a lecture.
+
 `videoId` for Bunny accepts a raw GUID or any normal embed/play link
 (`iframe.mediadelivery.net/embed/<library>/<guid>`, `player.mediadelivery.net/...`,
 `video.bunnycdn.com/play/<library>/<guid>`); the server stores just the GUID.

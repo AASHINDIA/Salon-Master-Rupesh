@@ -12,10 +12,11 @@ const EDITABLE = ['title', 'description', 'position', 'durationSeconds', 'thumbn
 // Business rules for a lesson.
 // Both YouTube and Bunny are allowed for paid lessons. Bunny is recommended
 // (no ads, token-protected playback) but admins may start with YouTube and
-// move lectures to Bunny later.
+// move lectures to Bunny later. The course price is not checked here: lectures
+// can be prepared first and priced afterwards. A paid lecture in a course with
+// price 0 stays locked until an admin sets a price.
 const checkRules = (course, lesson) => {
     if (course.category === 'free' && !lesson.isFree) throw new AppError(400, 'Free section lessons must be free');
-    if (!lesson.isFree && !(course.price > 0)) throw new AppError(400, 'Set a course price before adding paid lessons');
 };
 
 // Load a lesson the user may manage.

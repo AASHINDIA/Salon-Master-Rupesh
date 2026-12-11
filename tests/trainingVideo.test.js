@@ -144,6 +144,27 @@ describe('Training video hosting', () => {
     expect(res.body.video).toEqual({ provider: 'youtube', videoId: 'dQw4w9WgXcQ' });
   }, 20000);
 
+  test('connects a lecture before the course has a price', async () => {
+    const draftCourse = await makeCourse({ price: 0 });
+    try {
+      const res = await request(app)
+        .post(`/api/v1/training/courses/${draftCourse._id}/lessons`)
+        .set({ Authorization: `Bearer ${token}` })
+        .send({
+          title: 'Prepared paid lecture',
+          isFree: false,
+          video: { provider: 'bunny', videoId: GUID },
+        })
+        .expect(201);
+
+      expect(res.body.isFree).toBe(false);
+      expect(res.body.video).toEqual({ provider: 'bunny', videoId: GUID });
+    } finally {
+      await Lesson.deleteMany({ course: draftCourse._id });
+      await Course.deleteOne({ _id: draftCourse._id });
+    }
+  }, 20000);
+
   test('the upload endpoint explains missing Bunny configuration', async () => {
     const res = await request(app)
       .post('/api/v1/training/upload/video')
