@@ -12,7 +12,8 @@ cloudinary.config({
   secure: true
 });
 
-export const uploadToCloudinary = (buffer, folder = 'products') => {
+export const uploadToCloudinary = (buffer, folder = 'products', options = {}) => {
+  const { width = 800, height = 800, crop = 'limit', format } = options;
   return new Promise((resolve, reject) => {
     if (!buffer) return reject(new Error('Missing buffer for Cloudinary upload'));
 
@@ -20,9 +21,11 @@ export const uploadToCloudinary = (buffer, folder = 'products') => {
       {
         folder,
         resource_type: 'auto',
+        // Force a delivery format when asked (training images use webp).
+        ...(format ? { format } : {}),
         transformation: [
-          { width: 800, height: 800, crop: 'limit' },
-          { quality: 'auto' }
+          { width, height, crop },
+          { quality: 'auto:good' }
         ]
       },
       (error, result) => {

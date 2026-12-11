@@ -94,11 +94,25 @@ router.delete('/providers/:id', protect, providers.deleteProvider);
 // Restore a profile.
 router.put('/providers/:id/restore', protect, providers.restoreProvider);
 
-// Upload a course/lesson thumbnail; send multipart field "image".
-// Returns the URL to save in course.thumbnail / lesson.thumbnail.
+// Upload a course/lesson/provider image; send multipart field "image" and an
+// optional "kind" so covers and thumbnails keep the right size.
+// Returns the URL to save in provider.profileImage / coverImage, course.thumbnail
+// or lesson.thumbnail.
+const IMAGE_KINDS = {
+    'provider-photo': { width: 800, height: 800, crop: 'limit' },
+    'provider-cover': { width: 1600, height: 600, crop: 'limit' },
+    'course-thumbnail': { width: 1280, height: 720, crop: 'limit' },
+    'lesson-thumbnail': { width: 1280, height: 720, crop: 'limit' },
+};
+const DEFAULT_IMAGE = { width: 800, height: 800, crop: 'limit' };
+
 router.post('/upload/thumbnail', protect, imageUpload.single('image'), handle(async (req, res) => {
     if (!req.file) throw new AppError(400, 'Send an image file in the "image" field');
-    const uploaded = await uploadToCloudinary(req.file.buffer, THUMBNAIL_FOLDER);
+    const box = IMAGE_KINDS[req.body?.kind] || DEFAULT_IMAGE;
+    const uploaded = await uploadToCloudinary(req.file.buffer, THUMBNAIL_FOLDER, {
+        ...box,
+        format: 'webp',
+    });
     res.status(201).json({ url: uploaded.secure_url, publicId: uploaded.public_id });
 }));
 

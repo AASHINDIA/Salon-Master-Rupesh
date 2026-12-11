@@ -89,6 +89,19 @@ Cloudinary folder `training-thumbnails` (same folder as the old video system) an
 `{ "url": "...", "publicId": "..." }`; save `url` in `course.thumbnail` / `lesson.thumbnail`
 or `provider.profileImage`.
 
+Send the image as multipart field `image` plus an optional `kind`:
+
+| `kind` | Box kept on the server |
+| --- | --- |
+| `provider-photo` | 800×800 |
+| `provider-cover` | 1600×600 |
+| `course-thumbnail` | 1280×720 |
+| `lesson-thumbnail` | 1280×720 |
+
+The admin screens compress the file in the browser first (WebP, target **≤ 400 KB**, quality
+then dimensions are lowered until it fits) and store the returned WebP URL. The same field
+also accepts a pasted image URL, so no upload is required.
+
 ## Database names
 
 New models are prefixed so they cannot collide with existing ones:
