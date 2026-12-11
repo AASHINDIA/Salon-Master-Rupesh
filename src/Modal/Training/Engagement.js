@@ -48,16 +48,21 @@ ViewSchema.index({ user: 1, lesson: 1, day: 1 }, { unique: true });
 const PurchaseSchema = new Schema({
     user: ref('User'),
     course: ref('TrainingCourse'),
+    // A course purchase has lesson: null. A single-lecture purchase sets lesson.
+    lesson: { type: Schema.Types.ObjectId, ref: 'TrainingLesson', default: null },
+    scope: { type: String, enum: ['course', 'lesson'], default: 'course' },
     amount: { type: Number, required: true },
     currency: { type: String, default: 'INR' },
     status: { type: String, enum: ['paid', 'refunded'], default: 'paid' },
     paymentIds: { type: [String], default: undefined }, // every payment ever used for this purchase
     expiresAt: { type: Date, default: null }, // null = lifetime
 }, { timestamps: true });
-PurchaseSchema.index({ user: 1, course: 1 }, { unique: true });
+// One row per user and target: a course, or one lecture.
+PurchaseSchema.index({ user: 1, course: 1, lesson: 1 }, { unique: true });
 PurchaseSchema.index({ paymentIds: 1 }, { unique: true, sparse: true });
 
 PurchaseSchema.index({ user: 1, status: 1, createdAt: -1 });
+PurchaseSchema.index({ lesson: 1, status: 1 });
 
 export const Like = mongoose.model('TrainingLike', LikeSchema);
 export const Comment = mongoose.model('TrainingComment', CommentSchema);

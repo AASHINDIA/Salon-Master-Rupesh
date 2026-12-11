@@ -28,6 +28,7 @@ Public:
 - `GET /api/v1/training/providers/:idOrSlug`
 - `GET /api/v1/training/courses`
 - `GET /api/v1/training/courses/:id`
+- `GET /api/v1/training/lessons/:id/preview` (free sample clip; no login or purchase needed)
 - `GET /api/v1/training/lessons/:id/play` (the only endpoint that returns a player URL)
 - `GET /api/v1/training/lessons/:id/comments`
 - `GET /api/v1/training/comments/:id/replies`
@@ -59,20 +60,45 @@ Analytics (super admin; the per-course endpoint uses the normal owner check):
 
 - `GET /api/v1/training/manage/engagement?from=&to=` — platform cards (providers, courses, purchases, revenue, learners, views, likes, comments, completed lessons) plus the top 5 courses by views and by revenue.
 - `GET /api/v1/training/manage/courses/:id/engagement` — one course: views, purchases, revenue, learners, likes, comments, completion and per-lesson stats.
-- `GET /api/v1/training/manage/purchases?status=paid|refunded&courseId=&search=&page=` — purchase list with user and course names, plus `source` (wallet / razorpay / admin) from the training ledger.
+- `GET /api/v1/training/manage/purchases?status=paid|refunded&courseId=&scope=course|lesson&search=&page=` — purchase list with user, course and lecture names, `scope`, plus `source` (wallet / razorpay / admin) from the training ledger.
 
 `revenue` is the sum of `Purchase.amount` where `status = "paid"`; refunds stay in the
 collection with `status = "refunded"` and revoke access, so use the sum instead of
 `course.purchasesCount` when showing money.
 
-## Buying a paid course
+## Pricing, purchases and previews
 
-Purchases are **course-level**: one payment unlocks every paid lecture in that course.
-Free courses (`price = 0` or `category = "free"`) and preview lectures (`lesson.isFree`)
-never require a payment. A paid lecture without access returns `402 PAYMENT_REQUIRED`;
-without a login it returns `401 LOGIN_REQUIRED`.
+Courses are sold as a **bundle**, and each lecture can also be sold **on its own**:
 
-### Wallet purchase (atomic)
+- `course.price` — price of the whole course (all lectures).
+- `lesson.price` — price of that one lecture; `0` means “only available with the course”.
+- `lesson.isFree` — free preview lecture: plays without buying the course.
+- `lesson.preview` — an optional **separate free sample clip** for the lecture. It is
+  always public, even when the full lecture is paid.
+
+A free preview clip never returns the full lecture's `videoId`; the preview endpoint
+only builds a player for `lesson.preview`. If a lecture has no preview clip but is free
+(`isFree`, or the whole course is free), its full video is used as the preview.
+
+Access is decided in `src/Utils/training/access.js`:
+
+| Course price | Lecture state | Access |
+| --- | --- | --- |
+| `0` (or `category = "free"`) | any | Whole course free. Every lecture plays; buying returns `400 FREE_COURSE`. |
+| `> 0` | `isFree = true` | Free preview lecture: plays without buying. |
+| `> 0` | course purchased | Every lecture plays. |
+| `> 0` | lecture purchased | That lecture plays; the rest stay locked unless also bought. |
+| `> 0` | neither | Paid: `402 PAYMENT_REQUIRED`; anonymous: `401 LOGIN_REQUIRED`. |
+
+Changing the price changes access immediately, in both directions. Setting a priced
+course to `0` unlocks all its lectures without touching the lessons. Buying the course
+does **not** refund or credit lectures already bought separately. Refunding the course
+revokes the bundle but keeps separately bought lectures.
+
+YouTube and Bunny are both allowed for full lectures and preview clips, free or paid;
+Bunny is recommended for paid content.
+
+### Wallet purchase — whole course (atomic)
 
 `POST /api/v1/training/courses/:id/purchase/wallet` (logged in)
 
@@ -94,15 +120,40 @@ The endpoint:
    back, so money can never leave without access.
 4. Returns `{ purchase, wallet, transaction, idempotentReplay }`.
 
-Idempotency and duplicates:
+### Wallet purchase — one lecture (atomic)
+
+`POST /api/v1/training/lessons/:id/purchase/wallet` (logged in)
+
+```json
+{ "expectedAmountPaise": 9900 }
+```
+
+Same atomic flow as the course purchase. The endpoint additionally rejects:
+
+| Case | Response |
+| --- | --- |
+| Course is free | `400 FREE_COURSE` |
+| Lecture is `isFree` | `400 FREE_LESSON` |
+| `lesson.price = 0` (not sold separately) | `400 NOT_SOLD_SEPARATELY` |
+| Full course already owned | `409 COURSE_ALREADY_OWNED` |
+| Already bought this lecture | `200` with `alreadyPurchased: true` |
+
+The lecture purchase only unlocks that lecture. Buying the course afterwards unlocks
+every other lecture.
+
+### Idempotency and duplicates
 
 - The wallet uses the unique `(walletId, idempotencyKey)` index; a retry or a double
   tap replays the same debit instead of charging twice.
-- `Purchase` has a unique `(user, course)` index, so two rows are impossible.
+- Idempotency keys: `training-course:<courseId>:<userId>:<state>` and
+  `training-lesson:<lessonId>:<userId>:<state>`.
+- `Purchase` has a unique `(user, course, lesson)` index, so two rows are
+  impossible for the same target. Course rows have `lesson = null`.
 - `paymentIds` is unique and sparse, so a repeated payment/webhook cannot re-grant.
 - A re-buy after a refund uses a new idempotency key and adds a new `paymentId`; the old
   purchase row is re-activated (`status = "paid"`), not duplicated.
-- `course.purchasesCount` is incremented only when the purchase row is first created.
+- `course.purchasesCount` / `lesson.purchasesCount` are incremented only when the
+  purchase row is first created.
 
 ### Purchase ledger
 
@@ -113,35 +164,41 @@ transaction:
 | --- | --- |
 | `entryType` | `PURCHASE` or `REFUND` |
 | `source` | `WALLET`, `RAZORPAY` or `ADMIN` |
-| `user`, `course`, `purchase` | references |
+| `scope` | `course` or `lesson` |
+| `user`, `course`, `lesson`, `purchase` | references (`lesson = null` for a bundle) |
 | `amount`, `currency` | rupees |
 | `paymentId`, `walletTxnId` | gateway payment id or wallet transaction id |
 | `createdBy` | admin user for manual grants/refunds |
 
 The unique `key` makes each ledger row idempotent. The wallet's own `Transaction` +
 `LedgerEntry` rows still hold the balance history; the training ledger is the business
-history (who bought what, for how much, refunded or not). The admin purchase list shows
-this `source`.
+history (who bought what, for how much, refunded or not). Wallet transactions use
+`referenceType: TRAINING_COURSE` or `TRAINING_LESSON`. The admin purchase list shows
+this `source` and the purchase `scope`.
 
 ### Consumer flow
 
-1. `GET /api/v1/training/courses/:id` returns `price`, `purchased` and a `locked` flag
-   per lecture.
+1. `GET /api/v1/training/courses/:id` returns the course `price`, `purchased`, and for
+   every lecture `price`, `purchased`, `locked`, `hasPreview` and `previewProvider`.
 2. A locked lecture returns `402 PAYMENT_REQUIRED` from
    `GET /api/v1/training/lessons/:id/play`.
-3. Show a paywall with the course price and the wallet balance
-   (`GET /api/v1/wallet`; amounts are paise, divide by 100).
-4. Call `POST /api/v1/training/courses/:id/purchase/wallet`, then retry the play call.
+3. Show two options: buy the lecture (`lesson.price`) or buy the full course
+   (`course.price`). Show a free preview when `hasPreview` is true using
+   `GET /api/v1/training/lessons/:id/preview`.
+4. Call `POST /api/v1/training/lessons/:id/purchase/wallet` or
+   `POST /api/v1/training/courses/:id/purchase/wallet`, then retry the play call.
+5. Wallet amounts are paise (`GET /api/v1/wallet`); divide by 100 to display rupees.
 
 ### Manual grant and refund (super admin)
 
 - `POST /api/v1/training/admin/purchases` — comp/support access, writes a `PURCHASE`
-  ledger row with `source = "ADMIN"`. No wallet movement.
+  ledger row with `source = "ADMIN"`. Send `courseId` to grant the whole course, or
+  `courseId` + `lessonId` to grant one lecture. No wallet movement.
 - `PUT /api/v1/training/admin/purchases/:id/refund` — sets `status = "refunded"`,
-  which instantly blocks paid lectures again, and writes a `REFUND` ledger row. A wallet
-  purchase is credited back to the same wallet (a `REFUND` transaction + balance ledger
-  entry) inside the same transaction. Admin grants never took money, and Razorpay
-  refunds must be issued through the gateway, so neither moves wallet money.
+  which instantly blocks the paid content again, and writes a `REFUND` ledger row. A
+  wallet purchase is credited back to the same wallet (a `REFUND` transaction + balance
+  ledger entry) inside the same transaction. Admin grants never took money, and
+  Razorpay refunds must be issued through the gateway, so neither moves wallet money.
 
 ### Wallet credit lock
 
@@ -161,7 +218,7 @@ The admin panel (`salonmasterAdmin`) has the Training Academy screens under `/ad
 
 - `/admin/training/providers` — masters and companies.
 - `/admin/training/courses` — all courses, category tabs, provider filter, create course.
-- `/admin/training/course/:id` — lectures, price/access, per-course engagement and purchases.
+- `/admin/training/course/:id` — lectures, bundle and per-lecture prices, preview clips, access, per-course engagement, lesson sales and grants/refunds.
 - `/admin/training/engagement` — platform revenue/engagement and the purchase list with refunds.
 
 The screens live in `salonmasterAdmin/src/Component/Training/` and call
@@ -170,7 +227,8 @@ The screens live in `salonmasterAdmin/src/Component/Training/` and call
 
 ## Videos and thumbnails
 
-A lesson stores `video: { provider, videoId }`.
+A lesson stores `video: { provider, videoId }` for the full lecture and an optional
+`preview: { provider, videoId }` for the free sample clip. Both accept YouTube or Bunny.
 
 - `{ "provider": "bunny", "videoId": "<guid>" }` — paid and free lectures. Recommended
   for paid content: no ads, token-protected playback, your own CDN.
@@ -180,11 +238,13 @@ A lesson stores `video: { provider, videoId }`.
   lecture to Bunny if that becomes a problem. Duration is required for YouTube.
 
 Existing lessons can switch host at any time by editing the lecture and pasting a Bunny
-id/link (or uploading the file).
+id/link (or uploading the file). The preview clip is independent of the full video, and
+the preview endpoint never exposes the full lecture id.
 
-Lectures can be added before the course is priced: a paid lecture in a course with
-`price = 0` is kept locked (and cannot be bought) until an admin sets a price above 0.
-The price is never required to create or edit a lecture.
+Lectures can be added before the course is priced. While `price = 0` the whole course is
+free, so every lecture plays without a purchase; setting a price makes the non-preview
+lectures paid. A lecture price is never required to create or edit a lecture; leave it at
+`0` to sell that lecture only as part of the course.
 
 `videoId` for Bunny accepts a raw GUID or any normal embed/play link
 (`iframe.mediadelivery.net/embed/<library>/<guid>`, `player.mediadelivery.net/...`,
@@ -270,11 +330,19 @@ New models are prefixed so they cannot collide with existing ones:
 ```bash
 npm run migrate:training-videos          # preview counts only
 npm run migrate:training-videos -- --apply
+
+npm run migrate:training-lesson-purchases          # preview counts only
+npm run migrate:training-lesson-purchases -- --apply
 ```
 
 Free old videos become published courses with one lesson. Paid old videos stay in draft
 so an admin can confirm the price/access settings before publishing (they may stay on
 YouTube or be re-uploaded to Bunny). Old records are not modified.
+
+The lesson-purchase migration adds `scope = "course"` / `lesson = null` to old purchase
+rows, sets `price = 0` on old lessons, drops the old unique `(user, course)` index and
+syncs the new `(user, course, lesson)` index. Run it before enabling per-lecture sales in
+production; without it the old index blocks the second purchase for the same course.
 
 ## Redis cache (optional)
 

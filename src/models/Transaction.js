@@ -7,7 +7,7 @@ const TransactionSchema = new Schema({
   amount: { type: Number, required: true },
   status: { type: String, enum: ['INITIATED', 'PENDING', 'SUCCESS', 'FAILED', 'REVERSED', 'PARTIALLY_REFUNDED', 'REFUNDED'], required: true, default: 'INITIATED' },
   idempotencyKey: { type: String, required: true },
-  referenceType: { type: String, enum: ['PAYMENT_ORDER', 'TRANSFER', 'REFUND', 'HOLD', 'MANUAL', 'TRAINING_COURSE'] },
+  referenceType: { type: String, enum: ['PAYMENT_ORDER', 'TRANSFER', 'REFUND', 'HOLD', 'MANUAL', 'TRAINING_COURSE', 'TRAINING_LESSON'] },
   referenceId: { type: String },
   reversalOf: { type: Schema.Types.ObjectId, ref: 'Transaction' },
   meta: { type: Schema.Types.Mixed, default: {} },

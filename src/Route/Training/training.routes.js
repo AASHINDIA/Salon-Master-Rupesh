@@ -60,6 +60,8 @@ router.get('/courses', courses.listCourses);
 router.get('/courses/:id', optionalAuth, courses.getCourse);
 // Give player and meet link after access check.
 router.get('/lessons/:id/play', optionalAuth, lessons.playLesson);
+// Free preview clip: no login and no purchase needed.
+router.get('/lessons/:id/preview', optionalAuth, lessons.previewLesson);
 // Comments of a lesson (search, pages).
 router.get('/lessons/:id/comments', optionalAuth, social.listComments);
 // Replies of a comment.
@@ -91,6 +93,8 @@ router.get('/me/purchases', protect, lessons.myPurchases);
 // ---- buying a paid course with wallet money ----
 // Atomic: the wallet debit and the purchase commit together.
 router.post('/courses/:id/purchase/wallet', protect, writeLimit, purchases.buyWithWallet);
+// Buy one lecture without buying the whole course.
+router.post('/lessons/:id/purchase/wallet', protect, writeLimit, purchases.buyLessonWithWallet);
 
 // ---- management (each controller checks ownership) ----
 router.get('/manage/providers', protect, providers.manageProviders);
@@ -227,9 +231,9 @@ router.get('/manage/purchases', protect, analytics.listPurchases);
 // ---- super admin: manual grant and refund ----
 router.post('/admin/purchases', protect, handle(async (req, res) => {
     requireAdmin(req.user);
-    const { userId, courseId, paymentId, amount, expiresAt } = req.body;
+    const { userId, courseId, lessonId, paymentId, amount, expiresAt } = req.body;
     res.status(201).json(await grantAccess({
-        userId, courseId, paymentId, amount, expiresAt,
+        userId, courseId, lessonId, paymentId, amount, expiresAt,
         source: 'ADMIN', createdBy: req.user._id,
     }));
 }));

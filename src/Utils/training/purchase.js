@@ -1,9 +1,10 @@
 // Utility helpers: purchase.
 //
-// `grantAccess` is the single place that creates or re-activates a course
-// purchase. It accepts a Mongo session so a wallet debit and the purchase
-// commit (or roll back) together.
+// `grantAccess` is the single place that creates or re-activates a purchase:
+// either the whole course (`lessonId` empty) or one lecture. It accepts a Mongo
+// session so a wallet debit and the purchase commit (or roll back) together.
 import Course from '../../Modal/Training/Course.js';
+import Lesson from '../../Modal/Training/Lesson.js';
 import { Purchase } from '../../Modal/Training/Engagement.js';
 import { TrainingLedgerEntry } from '../../models/TrainingLedgerEntry.js';
 import { Wallet } from '../../models/Wallet.js';
@@ -27,7 +28,10 @@ export const grantAccess = async (input) => {
 };
 
 // One ledger row per purchase and per refund, no matter how many retries.
-const writeLedger = async (session, { key, entryType, source, purchase, userId, courseId, amount, currency, paymentId, walletTxnId, createdBy }) => {
+const writeLedger = async (session, {
+    key, entryType, source, purchase, userId, courseId, lessonId,
+    scope, amount, currency, paymentId, walletTxnId, createdBy,
+}) => {
     try {
         await TrainingLedgerEntry.updateOne(
             { key },
@@ -38,6 +42,8 @@ const writeLedger = async (session, { key, entryType, source, purchase, userId, 
                     source,
                     user: userId,
                     course: courseId,
+                    lesson: lessonId || null,
+                    scope: scope || (lessonId ? 'lesson' : 'course'),
                     purchase: purchase._id,
                     amount,
                     currency: currency || 'INR',
@@ -54,10 +60,18 @@ const writeLedger = async (session, { key, entryType, source, purchase, userId, 
     }
 };
 
+// The exact purchase target: one course row, or one lecture row.
+const target = (userId, courseId, lessonId) => ({
+    user: userId,
+    course: courseId,
+    lesson: lessonId || null,
+});
+
 // Create or update a purchase.
 const grant = async ({
     userId,
     courseId,
+    lessonId = null,
     paymentId,
     amount,
     expiresAt = null,
@@ -72,34 +86,58 @@ const grant = async ({
     if (!course) throw new AppError(404, 'Course not found');
     assertId(userId);
 
+    // A lecture purchase must belong to this course and must not be deleted.
+    let lesson = null;
+    if (lessonId) {
+        const lessonQuery = Lesson.findOne({ _id: assertId(lessonId), course: courseId, isDeleted: false });
+        if (session) lessonQuery.session(session);
+        lesson = await lessonQuery;
+        if (!lesson) throw new AppError(404, 'Lesson not found');
+    }
+    const scope = lesson ? 'lesson' : 'course';
+    const price = amount ?? (lesson ? lesson.price : course.price);
+    const where = target(userId, courseId, lesson?._id || null);
+
     if (paymentId) {
         paymentId = String(paymentId);
         const usedQuery = Purchase.findOne({ paymentIds: paymentId });
         if (session) usedQuery.session(session);
         const used = await usedQuery;
         if (used) {
-            if (String(used.user) !== String(userId) || String(used.course) !== String(courseId)) {
-                throw new AppError(409, 'Payment already used');
-            }
+            const same = String(used.user) === String(userId)
+                && String(used.course) === String(courseId)
+                && String(used.lesson || '') === String(lesson?._id || '');
+            if (!same) throw new AppError(409, 'Payment already used');
             return used; // repeated webhook (also after a refund: do not re-activate)
         }
     }
 
     const result = await Purchase.updateOne(
-        { user: userId, course: courseId },
+        where,
         {
-            $set: { status: 'paid', amount: amount ?? course.price, expiresAt },
+            $set: {
+                status: 'paid',
+                amount: price,
+                expiresAt,
+                scope,
+                lesson: lesson?._id || null,
+            },
             ...(paymentId && { $addToSet: { paymentIds: paymentId } }),
         },
         { upsert: true, session: session || undefined },
     );
     if (result.upsertedCount) {
-        await Course.updateOne({ _id: courseId }, { $inc: { purchasesCount: 1 } }, { session: session || undefined });
+        if (lesson) {
+            await Lesson.updateOne({ _id: lesson._id }, { $inc: { purchasesCount: 1 } }, { session: session || undefined });
+        } else {
+            await Course.updateOne({ _id: courseId }, { $inc: { purchasesCount: 1 } }, { session: session || undefined });
+        }
     }
 
-    const purchaseQuery = Purchase.findOne({ user: userId, course: courseId });
+    const purchaseQuery = Purchase.findOne(where);
     if (session) purchaseQuery.session(session);
     const purchase = await purchaseQuery;
+    if (!purchase) throw new AppError(500, 'Purchase was not saved');
 
     await writeLedger(session, {
         // One row per money event: a re-buy after a refund (new payment id)
@@ -110,7 +148,9 @@ const grant = async ({
         purchase,
         userId,
         courseId,
-        amount: amount ?? course.price,
+        lessonId: lesson?._id || null,
+        scope,
+        amount: price,
         currency: course.currency,
         paymentId,
         walletTxnId,
@@ -122,8 +162,9 @@ const grant = async ({
 
 /**
  * Refund a purchase: revoke access, put wallet money back and keep an immutable
- * REFUND ledger row. Call inside `withTransaction` so the status change, the
- * wallet credit and the ledger row commit together.
+ * REFUND ledger row. Works for course and lecture purchases. Call inside
+ * `withTransaction` so the status change, the wallet credit and the ledger row
+ * commit together.
  */
 export const refundPurchase = async ({ purchaseId, createdBy = null, session = null, refundToWallet = true }) => {
     const query = Purchase.findById(assertId(purchaseId));
@@ -167,6 +208,7 @@ export const refundPurchase = async ({ purchaseId, createdBy = null, session = n
                             meta: {
                                 courseId: String(purchase.course),
                                 purchaseId: String(purchase._id),
+                                ...(purchase.lesson && { lessonId: String(purchase.lesson) }),
                             },
                         },
                     );
@@ -182,6 +224,8 @@ export const refundPurchase = async ({ purchaseId, createdBy = null, session = n
         purchase,
         userId: purchase.user,
         courseId: purchase.course,
+        lessonId: purchase.lesson || null,
+        scope: purchase.scope || (purchase.lesson ? 'lesson' : 'course'),
         amount: purchase.amount,
         currency: purchase.currency,
         createdBy,

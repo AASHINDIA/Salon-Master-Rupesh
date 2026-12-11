@@ -5,16 +5,22 @@ import { View, Purchase } from '../../Modal/Training/Engagement.js';
 import { sendError, toObjectId, AppError, assertId, pick, paging, searchRegex, aggregatePage, joinOne } from '../../Utils/training/http.js';
 import { bustCache } from '../../Utils/training/cache.js';
 import { parseVideo, parseMeetLink, playerFor } from '../../Utils/training/video.js';
-import { loadManagedCourse, loadWatchableLesson, isAdmin } from '../../Utils/training/access.js';
+import { loadManagedCourse, loadWatchableLesson, loadPreviewLesson, isAdmin } from '../../Utils/training/access.js';
 
-const EDITABLE = ['title', 'description', 'position', 'durationSeconds', 'thumbnail', 'isFree'];
+const EDITABLE = ['title', 'description', 'position', 'durationSeconds', 'thumbnail', 'isFree', 'price'];
+
+// Rupees, up to two decimals. 0 means "not sold separately".
+const parsePrice = (value) => {
+    const price = Number(value);
+    if (!Number.isFinite(price) || price < 0) throw new AppError(400, 'price must be 0 or more');
+    return Math.round(price * 100) / 100;
+};
 
 // Business rules for a lesson.
-// Both YouTube and Bunny are allowed for paid lessons. Bunny is recommended
-// (no ads, token-protected playback) but admins may start with YouTube and
-// move lectures to Bunny later. The course price is not checked here: lectures
-// can be prepared first and priced afterwards. A paid lecture in a course with
-// price 0 stays locked until an admin sets a price.
+// Both YouTube and Bunny are allowed for paid lessons, and for free ones.
+// The course price is not checked here: lectures can be prepared first and
+// priced afterwards. Price 0 makes the whole course free automatically (see
+// isFreeCourse in access.js), so those lectures never ask for a purchase.
 const checkRules = (course, lesson) => {
     if (course.category === 'free' && !lesson.isFree) throw new AppError(400, 'Free section lessons must be free');
 };
@@ -42,9 +48,11 @@ export const addLesson = async (req, res) => {
             ...pick(req.body, EDITABLE),
             course: course._id,
             video: req.body.video ? parseVideo(req.body.video) : undefined,
+            preview: req.body.preview ? parseVideo(req.body.preview) : undefined,
             meetLink: parseMeetLink(req.body.meetLink),
             onlyOne: course.format === 'single',
         });
+        if (req.body.price !== undefined) lesson.price = parsePrice(req.body.price);
         if (course.category === 'free' && req.body.isFree === undefined) lesson.isFree = true;
         checkRules(course, lesson);
         await lesson.save();
@@ -62,6 +70,8 @@ export const updateLesson = async (req, res) => {
         lesson.set(pick(req.body, EDITABLE));
         // null removes a source; the model still requires at least one.
         if (req.body.video !== undefined) lesson.video = req.body.video ? parseVideo(req.body.video) : undefined;
+        if (req.body.preview !== undefined) lesson.preview = req.body.preview ? parseVideo(req.body.preview) : undefined;
+        if (req.body.price !== undefined) lesson.price = parsePrice(req.body.price);
         if (req.body.meetLink !== undefined) lesson.meetLink = parseMeetLink(req.body.meetLink);
         checkRules(course, lesson);
         await lesson.save();
@@ -170,14 +180,28 @@ export const playLesson = async (req, res) => {
         }
 
         res.set('Cache-Control', 'no-store');
-        const { video, meetLink, ...safe } = lesson;
+        const { video, preview, meetLink, ...safe } = lesson;
         res.json({ lesson: safe, player, meetLink: meetLink || null });
     } catch (error) {
         sendError(res, error);
     }
 };
 
-// Bought courses (search, pages).
+// GET /lessons/:id/preview -> free sample, no login and no purchase needed
+export const previewLesson = async (req, res) => {
+    try {
+        const { lesson, source } = await loadPreviewLesson(req.user, req.params.id);
+        res.set('Cache-Control', 'no-store');
+        res.json({
+            lesson: { _id: lesson._id, title: lesson.title },
+            player: playerFor(source),
+        });
+    } catch (error) {
+        sendError(res, error);
+    }
+};
+
+// Bought courses and lectures (search, pages).
 export const myPurchases = async (req, res) => {
     try {
         const p = paging(req.query);
@@ -186,8 +210,10 @@ export const myPurchases = async (req, res) => {
             { $match: { user: toObjectId(req.user._id), status: 'paid' } },
             { $sort: { createdAt: -1, _id: -1 } },
             joinOne(Course, 'course', ['title', 'thumbnail', 'category', 'format', 'isDeleted']),
+            joinOne(Lesson, 'lesson', ['title', 'thumbnail', 'position', 'price']),
             { $unwind: '$course' },
-            ...(search ? [{ $match: { 'course.title': search } }] : []),
+            { $unwind: { path: '$lesson', preserveNullAndEmptyArrays: true } },
+            ...(search ? [{ $match: { $or: [{ 'course.title': search }, { 'lesson.title': search }] } }] : []),
         ], p));
     } catch (error) {
         sendError(res, error);

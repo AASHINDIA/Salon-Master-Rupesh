@@ -7,7 +7,7 @@ import { sendError, AppError, assertId, paging, pageResult, paginate, searchRege
 import { cached, bustCache } from '../../Utils/training/cache.js';
 import {
     isAdmin, canManageProvider, loadManagedCourse, live, isLive,
-    providerVisible, hasPurchased,
+    providerVisible, hasPurchased, isFreeCourse,
 } from '../../Utils/training/access.js';
 
 const EDITABLE = ['title', 'description', 'thumbnail', 'tags', 'language', 'price'];
@@ -57,29 +57,49 @@ export const getCourse = async (req, res) => {
             delete course.createdBy;
             const { items, ...lessonsPage } = lessons;
             // Never expose video ids or meet links here, only what exists.
-            const safe = items.map(({ video, meetLink, ...l }) => (
-                { ...l, hasVideo: Boolean(video?.videoId), hasMeet: Boolean(meetLink) }));
+            const safe = items.map(({ video, preview, meetLink, ...l }) => (
+                {
+                    ...l,
+                    hasVideo: Boolean(video?.videoId),
+                    hasPreview: Boolean(preview?.videoId),
+                    previewProvider: preview?.provider || null,
+                    hasMeet: Boolean(meetLink),
+                }));
             return { course, provider: provider || null, lessons: safe, lessonsPage };
         });
         if (!data) throw new AppError(404, 'Course not found');
 
         // Independent reads run together. Progress is read only for the lessons on this page.
-        const [purchased, progress] = await Promise.all([
+        const [purchased, lessonPurchases, progress] = await Promise.all([
             hasPurchased(req.user, id),
+            req.user
+                ? Purchase.find({
+                    user: req.user._id,
+                    course: id,
+                    lesson: { $ne: null },
+                    status: 'paid',
+                    $or: [{ expiresAt: null }, { expiresAt: { $gt: new Date() } }],
+                }).select('lesson').lean()
+                : [],
             req.user
                 ? Progress.find({ user: req.user._id, lesson: { $in: data.lessons.map((l) => l._id) } })
                     .select('lesson positionSeconds completed').lean()
                 : [],
         ]);
+        const ownedLessons = new Set(lessonPurchases.map((x) => String(x.lesson)));
         const byLesson = new Map(progress.map((x) => [String(x.lesson), x]));
         res.json({
             ...data,
             purchased,
-            lessons: data.lessons.map((l) => ({
-                ...l,
-                locked: !l.isFree && !purchased,
-                progress: byLesson.get(String(l._id)) || null,
-            })),
+            lessons: data.lessons.map((l) => {
+                const owned = ownedLessons.has(String(l._id));
+                return {
+                    ...l,
+                    purchased: purchased || owned,
+                    locked: !isFreeCourse(data.course) && !l.isFree && !purchased && !owned,
+                    progress: byLesson.get(String(l._id)) || null,
+                };
+            }),
         });
     } catch (error) {
         sendError(res, error);
@@ -113,8 +133,22 @@ export const manageCourse = async (req, res) => {
         const course = await loadManagedCourse(req, req.params.id);
         await course.populate('provider', 'name type');
         const filter = { course: course._id, ...(req.query.search && { title: searchRegex(req.query.search) }) };
-        const lessons = await paginate(Lesson, filter, paging(req.query, 50), { sort: { position: 1, createdAt: 1 } });
-        res.json({ course, lessons });
+        const [lessons, pricingRows] = await Promise.all([
+            paginate(Lesson, filter, paging(req.query, 50), { sort: { position: 1, createdAt: 1 } }),
+            // Pricing summary: what all lectures would cost if bought one by one.
+            Lesson.aggregate([
+                { $match: { course: course._id, isDeleted: false } },
+                {
+                    $group: {
+                        _id: null,
+                        lessonsTotal: { $sum: '$price' },
+                        soldSeparately: { $sum: { $cond: [{ $gt: ['$price', 0] }, 1, 0] } },
+                    },
+                },
+            ]),
+        ]);
+        const pricing = pricingRows[0] || { lessonsTotal: 0, soldSeparately: 0 };
+        res.json({ course, lessons, pricing });
     } catch (error) {
         sendError(res, error);
     }
@@ -157,9 +191,8 @@ export const updateCourse = async (req, res) => {
         if (data.price !== undefined) {
             data.price = Number(data.price);
             if (course.category === 'free' && data.price !== 0) throw new AppError(400, 'Free section price must be 0');
-            if (data.price === 0 && await Lesson.exists({ course: course._id, isFree: false, isDeleted: false })) {
-                throw new AppError(409, 'Mark all lessons free before setting price to 0');
-            }
+            // Price 0 makes every lecture free automatically (see isFreeCourse),
+            // so lowering the price never needs a separate "mark all free" step.
         }
         course.set(data);
         await course.save();

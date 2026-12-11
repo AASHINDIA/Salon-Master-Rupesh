@@ -11,6 +11,15 @@ const LessonSchema = new Schema({
         provider: { type: String, enum: ['youtube', 'bunny'] },
         videoId: { type: String, trim: true },
     },
+    // Optional free sample clip. Anyone may watch it, even when the full
+    // lecture is paid. Both YouTube and Bunny are allowed.
+    preview: {
+        provider: { type: String, enum: ['youtube', 'bunny'] },
+        videoId: { type: String, trim: true },
+    },
+    // Price of this lecture when bought alone. 0 = only available with the course.
+    price: { type: Number, default: 0, min: 0 },
+    purchasesCount: { type: Number, default: 0 },
     // Live class link. A lecture needs a video, a meet link, or both.
     meetLink: { type: String, trim: true, default: null },
     // YouTube has no reliable duration in the API, so admins must type it.

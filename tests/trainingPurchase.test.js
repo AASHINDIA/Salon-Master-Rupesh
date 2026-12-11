@@ -235,6 +235,66 @@ describe('Training course purchase', () => {
       .expect(402);
   }, 40000);
 
+  test('a course priced 0 makes every lecture free automatically', async () => {
+    const freePriced = await makeCourse({ price: 0 });
+    const freeLesson = await Lesson.create({
+      course: freePriced._id,
+      title: 'Not marked free, but the course is free',
+      meetLink: 'https://example.com/live',
+      isFree: false,
+      status: 'published',
+      publishAt: new Date(Date.now() - 60_000),
+    });
+
+    try {
+      // The consumer sees no lock even though the lecture is not a preview.
+      const detail = await request(app)
+        .get(`/api/v1/training/courses/${freePriced._id}`)
+        .expect(200);
+      expect(detail.body.lessons.find((l) => l._id === String(freeLesson._id)).locked).toBe(false);
+
+      // Playback works without login or purchase.
+      await request(app)
+        .get(`/api/v1/training/lessons/${freeLesson._id}/play`)
+        .expect(200);
+
+      // There is nothing to buy.
+      const balanceBefore = (await Wallet.findById(buyerWallet._id).lean()).balance;
+      const res = await buy(buyerToken, freePriced._id).expect(400);
+      expect(res.body.code).toBe('FREE_COURSE');
+
+      const wallet = await Wallet.findById(buyerWallet._id).lean();
+      expect(wallet.balance).toBe(balanceBefore);
+    } finally {
+      await Lesson.deleteMany({ course: freePriced._id });
+      await Course.deleteOne({ _id: freePriced._id });
+    }
+  }, 30000);
+
+  test('lowering the price to 0 unlocks paid lectures and raising it locks them again', async () => {
+    // The paid course still has a non-free lecture from the start of this suite.
+    await request(app)
+      .put(`/api/v1/training/courses/${course._id}`)
+      .set({ Authorization: `Bearer ${adminToken}` })
+      .send({ price: 0 })
+      .expect(200);
+
+    await request(app)
+      .get(`/api/v1/training/lessons/${lesson._id}/play`)
+      .expect(200);
+
+    await request(app)
+      .put(`/api/v1/training/courses/${course._id}`)
+      .set({ Authorization: `Bearer ${adminToken}` })
+      .send({ price: 499 })
+      .expect(200);
+
+    // Paid again: an anonymous visitor must log in and buy.
+    await request(app)
+      .get(`/api/v1/training/lessons/${lesson._id}/play`)
+      .expect(401);
+  }, 30000);
+
   test('re-buying after a refund charges once with a new ledger row', async () => {
     const res = await buy(buyerToken, course._id).expect(200);
 

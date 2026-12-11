@@ -12,6 +12,9 @@ const TrainingLedgerEntrySchema = new Schema({
     source: { type: String, enum: ['WALLET', 'RAZORPAY', 'ADMIN'], required: true },
     user: { type: Schema.Types.ObjectId, ref: 'User', required: true },
     course: { type: Schema.Types.ObjectId, ref: 'TrainingCourse', required: true },
+    // null for a course purchase; set for a single-lecture purchase.
+    lesson: { type: Schema.Types.ObjectId, ref: 'TrainingLesson', default: null },
+    scope: { type: String, enum: ['course', 'lesson'], default: 'course' },
     purchase: { type: Schema.Types.ObjectId, ref: 'TrainingCoursePurchase', required: true },
     amount: { type: Number, required: true, min: 0 },
     currency: { type: String, default: 'INR' },
