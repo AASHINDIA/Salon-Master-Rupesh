@@ -10,13 +10,12 @@ import { loadManagedCourse, loadWatchableLesson, isAdmin } from '../../Utils/tra
 const EDITABLE = ['title', 'description', 'position', 'durationSeconds', 'thumbnail', 'isFree'];
 
 // Business rules for a lesson.
+// Both YouTube and Bunny are allowed for paid lessons. Bunny is recommended
+// (no ads, token-protected playback) but admins may start with YouTube and
+// move lectures to Bunny later.
 const checkRules = (course, lesson) => {
     if (course.category === 'free' && !lesson.isFree) throw new AppError(400, 'Free section lessons must be free');
     if (!lesson.isFree && !(course.price > 0)) throw new AppError(400, 'Set a course price before adding paid lessons');
-    // YouTube policy: users must not be charged to watch an embedded YouTube video.
-    if (!lesson.isFree && lesson.video?.provider === 'youtube') {
-        throw new AppError(400, 'Paid lessons cannot use YouTube. Use provider "bunny".');
-    }
 };
 
 // Load a lesson the user may manage.

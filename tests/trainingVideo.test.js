@@ -84,19 +84,34 @@ describe('Training video hosting', () => {
     if (oldToken !== undefined) process.env.BUNNY_TOKEN_KEY = oldToken;
   });
 
-  test('rejects YouTube for a paid lecture', async () => {
+  test('allows YouTube on a paid lecture too', async () => {
     const res = await request(app)
       .post(`/api/v1/training/courses/${paidCourse._id}/lessons`)
       .set({ Authorization: `Bearer ${token}` })
       .send({
         title: 'Paid YouTube lecture',
         isFree: false,
-        video: { provider: 'youtube', videoId: 'dQw4w9WgXcQ' },
+        video: { provider: 'youtube', videoId: 'https://youtu.be/dQw4w9WgXcQ' },
         durationSeconds: 210,
+      })
+      .expect(201);
+
+    expect(res.body.video).toEqual({ provider: 'youtube', videoId: 'dQw4w9WgXcQ' });
+    expect(res.body.isFree).toBe(false);
+  }, 20000);
+
+  test('still requires a duration for a YouTube lecture', async () => {
+    const res = await request(app)
+      .post(`/api/v1/training/courses/${paidCourse._id}/lessons`)
+      .set({ Authorization: `Bearer ${token}` })
+      .send({
+        title: 'Paid YouTube without duration',
+        isFree: false,
+        video: { provider: 'youtube', videoId: 'dQw4w9WgXcQ' },
       })
       .expect(400);
 
-    expect(res.body.message).toMatch(/bunny/i);
+    expect(res.body.message).toMatch(/durationSeconds/i);
   }, 20000);
 
   test('accepts a Bunny lecture on a paid course without a typed duration', async () => {

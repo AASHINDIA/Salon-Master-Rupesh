@@ -172,11 +172,15 @@ The screens live in `salonmasterAdmin/src/Component/Training/` and call
 
 A lesson stores `video: { provider, videoId }`.
 
-- `{ "provider": "bunny", "videoId": "<guid>" }` — **paid and free lectures**. This is
-  the only host allowed for paid lectures.
-- `{ "provider": "youtube", "videoId": "https://youtu.be/XXXXXXXXXXX" }` — free/public
-  lessons only. YouTube policy: users must not be charged to watch an embedded YouTube
-  video, so the lesson rules reject `isFree: false` + YouTube.
+- `{ "provider": "bunny", "videoId": "<guid>" }` — paid and free lectures. Recommended
+  for paid content: no ads, token-protected playback, your own CDN.
+- `{ "provider": "youtube", "videoId": "https://youtu.be/XXXXXXXXXXX" }` — paid and free
+  lectures. Allowed for both, so admins can start on YouTube and move paid lectures to
+  Bunny later. YouTube can show ads or become unavailable in a region; switch a paid
+  lecture to Bunny if that becomes a problem. Duration is required for YouTube.
+
+Existing lessons can switch host at any time by editing the lecture and pasting a Bunny
+id/link (or uploading the file).
 
 `videoId` for Bunny accepts a raw GUID or any normal embed/play link
 (`iframe.mediadelivery.net/embed/<library>/<guid>`, `player.mediadelivery.net/...`,
@@ -265,7 +269,8 @@ npm run migrate:training-videos -- --apply
 ```
 
 Free old videos become published courses with one lesson. Paid old videos stay in draft
-because their YouTube video must be re-uploaded to Bunny. Old records are not modified.
+so an admin can confirm the price/access settings before publishing (they may stay on
+YouTube or be re-uploaded to Bunny). Old records are not modified.
 
 ## Redis cache (optional)
 
