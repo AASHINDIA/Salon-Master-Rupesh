@@ -1746,7 +1746,8 @@ export const getJobPostingById = async (req, res) => {
             .populate(
                 'salon_id',
                 'salon_name brand_name image_path location contact_number whatsapp_number email instagram_link facebook_link youtube_link'
-            );
+            )
+            .populate('required_skills', 'skill_id skill_name');
 
         if (!job) {
             return res.status(404).json({ success: false, message: 'Job not found' });

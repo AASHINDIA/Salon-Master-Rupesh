@@ -34,6 +34,6 @@ router.post('/applications/:applicationId/interview', scheduleInterview);
 
 // Unlock application contact (wallet-based)
 router.post('/applications/:applicationId/unlock', unlockApplicationContact);
-router.get('/applications/:applicationId/profile', getApplicationProfile    );
+router.get('/applications/:applicationId/profile', getApplicationProfile);
 
 export default router;
