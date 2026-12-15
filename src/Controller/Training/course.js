@@ -4,7 +4,6 @@ import Course, { CATEGORIES, FORMATS } from '../../Modal/Training/Course.js';
 import Lesson from '../../Modal/Training/Lesson.js';
 import { Purchase, Progress, Like, Comment, View } from '../../Modal/Training/Engagement.js';
 import { sendError, AppError, assertId, paging, pageResult, paginate, searchRegex, pick } from '../../Utils/training/http.js';
-import { cached, bustCache } from '../../Utils/training/cache.js';
 import {
     isAdmin, canManageProvider, loadManagedCourse, live, isLive,
     providerVisible, hasPurchased, isFreeCourse,
@@ -25,16 +24,13 @@ export const listCourses = async (req, res) => {
         if (search) filter.$or = [{ title: searchRegex(search) }, { tags: searchRegex(search) }];
         const sort = req.query.sort === 'popular' ? 'popular' : 'newest';
 
-        const key = JSON.stringify([category, format, provider, search, sort, p]);
-        res.json(await cached(`courses:${key}`, async () => {
-            const hidden = await Provider.find({ $or: [{ isDeleted: true }, { isActive: false }] }).distinct('_id');
-            const where = hidden.length ? { $and: [filter, { provider: { $nin: hidden } }] } : filter;
-            const [items, total] = await Promise.all([
-                Course.find(where).select('-createdBy -legacyId').sort(SORTS[sort]).skip(p.skip).limit(p.limit).lean(),
-                Course.countDocuments(where),
-            ]);
-            return pageResult(items, total, p);
-        }));
+        const hidden = await Provider.find({ $or: [{ isDeleted: true }, { isActive: false }] }).distinct('_id');
+        const where = hidden.length ? { $and: [filter, { provider: { $nin: hidden } }] } : filter;
+        const [items, total] = await Promise.all([
+            Course.find(where).select('-createdBy -legacyId').sort(SORTS[sort]).skip(p.skip).limit(p.limit).lean(),
+            Course.countDocuments(where),
+        ]);
+        res.json(pageResult(items, total, p));
     } catch (error) {
         sendError(res, error);
     }
@@ -46,28 +42,27 @@ export const getCourse = async (req, res) => {
         const id = assertId(req.params.id);
         const p = paging(req.query, 50);
         const search = String(req.query.search || '');
-        const data = await cached(`course:${JSON.stringify([id, search, p])}`, async () => {
-            const course = await Course.findById(id).select('-legacyId').lean();
-            if (!course || !isLive(course) || !(await providerVisible(course.provider))) return null;
-            const [provider, lessons] = await Promise.all([
-                course.provider && Provider.findById(course.provider).select('name slug type profileImage headline').lean(),
-                paginate(Lesson, { course: id, ...live(), ...(search && { title: searchRegex(search) }) }, p,
-                    { sort: { position: 1, createdAt: 1 } }),
-            ]);
-            delete course.createdBy;
-            const { items, ...lessonsPage } = lessons;
-            // Never expose video ids or meet links here, only what exists.
-            const safe = items.map(({ video, preview, meetLink, ...l }) => (
-                {
-                    ...l,
-                    hasVideo: Boolean(video?.videoId),
-                    hasPreview: Boolean(preview?.videoId),
-                    previewProvider: preview?.provider || null,
-                    hasMeet: Boolean(meetLink),
-                }));
-            return { course, provider: provider || null, lessons: safe, lessonsPage };
-        });
-        if (!data) throw new AppError(404, 'Course not found');
+        const course = await Course.findById(id).select('-legacyId').lean();
+        if (!course || !isLive(course) || !(await providerVisible(course.provider))) {
+            throw new AppError(404, 'Course not found');
+        }
+        const [profile, lessons] = await Promise.all([
+            course.provider && Provider.findById(course.provider).select('name slug type profileImage headline').lean(),
+            paginate(Lesson, { course: id, ...live(), ...(search && { title: searchRegex(search) }) }, p,
+                { sort: { position: 1, createdAt: 1 } }),
+        ]);
+        delete course.createdBy;
+        const { items, ...lessonsPage } = lessons;
+        // Never expose video ids or meet links here, only what exists.
+        const safe = items.map(({ video, preview, meetLink, ...l }) => (
+            {
+                ...l,
+                hasVideo: Boolean(video?.videoId),
+                hasPreview: Boolean(preview?.videoId),
+                previewProvider: preview?.provider || null,
+                hasMeet: Boolean(meetLink),
+            }));
+        const data = { course, provider: profile || null, lessons: safe, lessonsPage };
 
         // Independent reads run together. Progress is read only for the lessons on this page.
         const [purchased, lessonPurchases, progress] = await Promise.all([
@@ -176,7 +171,6 @@ export const createCourse = async (req, res) => {
         const course = await Course.create({
             ...data, category, format, provider: provider?._id || null, createdBy: req.user._id,
         });
-        await bustCache();
         res.status(201).json(course);
     } catch (error) {
         sendError(res, error);
@@ -196,7 +190,6 @@ export const updateCourse = async (req, res) => {
         }
         course.set(data);
         await course.save();
-        await bustCache();
         res.json(course);
     } catch (error) {
         sendError(res, error);
@@ -216,7 +209,6 @@ export const publishCourse = async (req, res) => {
         if (!visibleThen) throw new AppError(409, 'Publish a lesson that is live on or before the course date');
         course.set({ status: 'published', publishAt });
         await course.save();
-        await bustCache();
         res.json(course);
     } catch (error) {
         sendError(res, error);
@@ -230,7 +222,6 @@ export const unpublishCourse = async (req, res) => {
         const updated = await Course.findByIdAndUpdate(
             course._id, { $set: { status: 'draft', publishAt: null } }, { new: true },
         ).lean();
-        await bustCache();
         res.json(updated);
     } catch (error) {
         sendError(res, error);
@@ -244,7 +235,6 @@ const setDeleted = (isDeleted) => async (req, res) => {
         if (!isDeleted && course.deletedByAdmin && !isAdmin(req.user)) throw new AppError(403, 'Removed by super admin');
         const deletedByAdmin = isDeleted && (isAdmin(req.user) || course.deletedByAdmin);
         await Course.updateOne({ _id: course._id }, { $set: { isDeleted, deletedByAdmin } });
-        await bustCache();
         res.json({ message: isDeleted ? 'Course deleted' : 'Course restored' });
     } catch (error) {
         sendError(res, error);
@@ -274,7 +264,6 @@ export const destroyCourse = async (req, res) => {
             Lesson.deleteMany({ course: course._id }),
         ]);
         await course.deleteOne(); // last, so a failed run can simply be repeated
-        await bustCache();
         res.json({ message: 'Course permanently deleted' });
     } catch (error) {
         sendError(res, error);

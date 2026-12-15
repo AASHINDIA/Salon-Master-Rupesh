@@ -3,7 +3,6 @@ import Course from '../../Modal/Training/Course.js';
 import Lesson from '../../Modal/Training/Lesson.js';
 import { View, Purchase } from '../../Modal/Training/Engagement.js';
 import { sendError, toObjectId, AppError, assertId, pick, paging, searchRegex, aggregatePage, joinOne } from '../../Utils/training/http.js';
-import { bustCache } from '../../Utils/training/cache.js';
 import { parseVideo, parseMeetLink, playerFor } from '../../Utils/training/video.js';
 import { loadManagedCourse, loadWatchableLesson, loadPreviewLesson, isAdmin } from '../../Utils/training/access.js';
 
@@ -56,7 +55,6 @@ export const addLesson = async (req, res) => {
         if (course.category === 'free' && req.body.isFree === undefined) lesson.isFree = true;
         checkRules(course, lesson);
         await lesson.save();
-        await bustCache();
         res.status(201).json(lesson);
     } catch (error) {
         sendError(res, error);
@@ -75,7 +73,6 @@ export const updateLesson = async (req, res) => {
         if (req.body.meetLink !== undefined) lesson.meetLink = parseMeetLink(req.body.meetLink);
         checkRules(course, lesson);
         await lesson.save();
-        await bustCache();
         res.json(lesson);
     } catch (error) {
         sendError(res, error);
@@ -92,7 +89,6 @@ export const publishLesson = async (req, res) => {
         checkRules(course, lesson);
         lesson.set({ status: 'published', publishAt });
         await lesson.save();
-        await bustCache();
         res.json(lesson);
     } catch (error) {
         sendError(res, error);
@@ -104,7 +100,6 @@ export const unpublishLesson = async (req, res) => {
     try {
         const { lesson } = await loadManagedLesson(req);
         await Lesson.updateOne({ _id: lesson._id }, { $set: { status: 'draft', publishAt: null } });
-        await bustCache();
         res.json({ message: 'Lesson unpublished' });
     } catch (error) {
         sendError(res, error);
@@ -117,7 +112,6 @@ export const deleteLesson = async (req, res) => {
         const { lesson } = await loadManagedLesson(req);
         const deletedByAdmin = isAdmin(req.user) || lesson.deletedByAdmin;
         await Lesson.updateOne({ _id: lesson._id }, { $set: { isDeleted: true, deletedByAdmin } });
-        await bustCache();
         res.json({ message: 'Lesson deleted' });
     } catch (error) {
         sendError(res, error);
@@ -134,7 +128,6 @@ export const restoreLesson = async (req, res) => {
             throw new AppError(409, 'This single video course already has another video');
         }
         await Lesson.updateOne({ _id: lesson._id }, { $set: { isDeleted: false, deletedByAdmin: false } });
-        await bustCache();
         res.json({ message: 'Lesson restored' });
     } catch (error) {
         sendError(res, error);
@@ -154,7 +147,6 @@ export const reorderLessons = async (req, res) => {
         await Lesson.bulkWrite(ids.map((id, i) => ({
             updateOne: { filter: { _id: id }, update: { $set: { position: i + 1 } } },
         })));
-        await bustCache();
         res.json({ message: 'Order saved' });
     } catch (error) {
         sendError(res, error);

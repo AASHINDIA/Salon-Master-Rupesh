@@ -17,7 +17,7 @@ dashboard read `src/Modal/SuperAdmin/TraningVideos.js` directly.
 | Controllers | `src/Controller/Training/{course,lesson,provider,engagement,analytics}.js` |
 | Models | `src/Modal/Training/{Course,Lesson,Provider,Engagement}.js` |
 | Routes | `src/Route/Training/training.routes.js` |
-| Helpers (access, cache, errors, http, purchase, video) | `src/Utils/training/` |
+| Helpers (access, errors, http, purchase, video) | `src/Utils/training/` |
 | Migration from old videos | `scripts/migrateTrainingVideos.js` |
 
 ## API
@@ -343,8 +343,3 @@ The lesson-purchase migration adds `scope = "course"` / `lesson = null` to old p
 rows, sets `price = 0` on old lessons, drops the old unique `(user, course)` index and
 syncs the new `(user, course, lesson)` index. Run it before enabling per-lecture sales in
 production; without it the old index blocks the second purchase for the same course.
-
-## Redis cache (optional)
-
-Set `REDIS_URL` to enable caching; without it the API reads MongoDB every time.
-`ioredis` is imported lazily, so the package is only needed when `REDIS_URL` is set.
