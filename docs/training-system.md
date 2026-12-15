@@ -141,12 +141,86 @@ Same atomic flow as the course purchase. The endpoint additionally rejects:
 The lecture purchase only unlocks that lecture. Buying the course afterwards unlocks
 every other lecture.
 
+### Wallet purchase — a mixed cart of courses and lectures (atomic)
+
+Price the cart first. No money moves:
+
+`POST /api/v1/training/purchase/quote` (logged in)
+
+```json
+{
+  "items": [
+    { "type": "course", "id": "<courseId>" },
+    { "type": "lesson", "id": "<lessonId>" },
+    { "type": "lesson", "id": "<lessonId>" }
+  ]
+}
+```
+
+`{ "courseIds": [...], "lessonIds": [...] }` is accepted as an alias, and both shapes
+may be mixed in one request. Duplicate targets are ignored; a cart holds at most 20
+items. The response lists every item in request order with `payable`, `reason` and
+`pricePaise`, plus:
+
+```json
+{
+  "totalPaise": 57800,
+  "currency": "INR",
+  "wallet": { "balance": 100000, "heldBalance": 0 },
+  "canPay": true,
+  "shortfallPaise": 0
+}
+```
+
+Then pay the whole cart:
+
+`POST /api/v1/training/purchase/wallet` (logged in)
+
+```json
+{
+  "items": [ "same shape as the quote" ],
+  "expectedAmountPaise": 57800,
+  "idempotencyKey": "optional"
+}
+```
+
+1. One wallet debit for `totalPaise` (one `Transaction` row with
+   `referenceType: TRAINING_CART`) and **one `Purchase` row per payable item**, all
+   inside the same Mongo transaction. If any grant fails, the debit rolls back too.
+2. Every item already covered → `200` with `alreadyPurchased: true` and no debit.
+3. `409 PRICE_CHANGED` when `expectedAmountPaise` differs from the current total.
+4. `402 INSUFFICIENT_FUNDS` with `{ required, available, currency }`.
+5. Returns `{ purchases, skipped, totalPaise, wallet, transaction, idempotentReplay }`.
+
+| Item in the cart | Charged | Result |
+| --- | --- | --- |
+| Live course, `price > 0`, not owned | `course.price` | bought |
+| Live lecture, `price > 0`, not `isFree`, not owned | `lesson.price` | bought |
+| Course already owned | — | `skipped: ALREADY_OWNED` |
+| Lecture already owned | — | `skipped: ALREADY_OWNED` |
+| Lecture whose course is also in the cart | — | `skipped: COVERED_BY_COURSE` |
+| Lecture whose course the user already owns | — | `skipped: COURSE_ALREADY_OWNED` |
+| Free course / `price = 0` | — | `400 CART_ITEMS_INVALID` (`FREE_COURSE`) |
+| `isFree` lecture | — | `400 CART_ITEMS_INVALID` (`FREE_LESSON`) |
+| Lecture with `price = 0` | — | `400 CART_ITEMS_INVALID` (`NOT_SOLD_SEPARATELY`) |
+| Missing, draft or deleted target | — | `400 CART_ITEMS_INVALID` (`*_NOT_FOUND`) |
+
+`CART_ITEMS_INVALID` lists the offending items in `details`, so the app can highlight
+or remove them; nothing is charged. Skipped items are never charged. A cart writes
+several normal `Purchase` rows, so `GET /me/purchases`, the access checks, the admin
+purchase list and refunds keep working unchanged. Refunding one row returns only that
+item's amount.
+
 ### Idempotency and duplicates
 
 - The wallet uses the unique `(walletId, idempotencyKey)` index; a retry or a double
   tap replays the same debit instead of charging twice.
-- Idempotency keys: `training-course:<courseId>:<userId>:<state>` and
-  `training-lesson:<lessonId>:<userId>:<state>`.
+- Idempotency keys: `training-course:<courseId>:<userId>:<state>`,
+  `training-lesson:<lessonId>:<userId>:<state>`, and
+  `training-cart:<hash>` for a cart. The cart hash covers the user, every payable
+  target with its price, and the previous row state, so a retry replays but a re-buy
+  after a refund is a new charge. A client-supplied `idempotencyKey` replaces the hash
+  (`training-cart:<idempotencyKey>`) and must change whenever the cart contents change.
 - `Purchase` has a unique `(user, course, lesson)` index, so two rows are
   impossible for the same target. Course rows have `lesson = null`.
 - `paymentIds` is unique and sparse, so a repeated payment/webhook cannot re-grant.
@@ -173,8 +247,8 @@ transaction:
 The unique `key` makes each ledger row idempotent. The wallet's own `Transaction` +
 `LedgerEntry` rows still hold the balance history; the training ledger is the business
 history (who bought what, for how much, refunded or not). Wallet transactions use
-`referenceType: TRAINING_COURSE` or `TRAINING_LESSON`. The admin purchase list shows
-this `source` and the purchase `scope`.
+`referenceType: TRAINING_COURSE`, `TRAINING_LESSON` or `TRAINING_CART`. The admin
+purchase list shows this `source` and the purchase `scope`.
 
 ### Consumer flow
 
@@ -187,7 +261,10 @@ this `source` and the purchase `scope`.
    `GET /api/v1/training/lessons/:id/preview`.
 4. Call `POST /api/v1/training/lessons/:id/purchase/wallet` or
    `POST /api/v1/training/courses/:id/purchase/wallet`, then retry the play call.
-5. Wallet amounts are paise (`GET /api/v1/wallet`); divide by 100 to display rupees.
+5. To buy several courses and lectures together, collect the selected ids and call
+   `POST /api/v1/training/purchase/quote` for the per-item status and total, then
+   `POST /api/v1/training/purchase/wallet`.
+6. Wallet amounts are paise (`GET /api/v1/wallet`); divide by 100 to display rupees.
 
 ### Manual grant and refund (super admin)
 

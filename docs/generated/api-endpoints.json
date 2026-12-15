@@ -1,10 +1,10 @@
 {
   "generatedBy": "scripts/generate-docs.js",
   "counts": {
-    "endpoints": 319,
+    "endpoints": 377,
     "mountedRouters": 45,
-    "models": 70,
-    "files": 274
+    "models": 76,
+    "files": 298
   },
   "endpoints": [
     {
@@ -497,9 +497,93 @@
     },
     {
       "method": "GET",
+      "path": "/api/v1/admin/jobpost-quotas",
+      "middleware": [
+        "protect"
+      ],
+      "handler": "<inline handler>",
+      "controllerFile": null,
+      "routerFile": "src/modules/jobpost/admin/routes.js",
+      "mountPrefix": "/api/v1/admin/jobpost-quotas",
+      "mounted": true
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/admin/jobpost-quotas/:salonId",
+      "middleware": [
+        "protect"
+      ],
+      "handler": "<inline handler>",
+      "controllerFile": null,
+      "routerFile": "src/modules/jobpost/admin/routes.js",
+      "mountPrefix": "/api/v1/admin/jobpost-quotas",
+      "mounted": true
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/v1/admin/jobpost-quotas/:salonId",
+      "middleware": [
+        "protect"
+      ],
+      "handler": "<inline handler>",
+      "controllerFile": null,
+      "routerFile": "src/modules/jobpost/admin/routes.js",
+      "mountPrefix": "/api/v1/admin/jobpost-quotas",
+      "mounted": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/admin/jobpost-quotas/:salonId/reset",
+      "middleware": [
+        "protect"
+      ],
+      "handler": "<inline handler>",
+      "controllerFile": null,
+      "routerFile": "src/modules/jobpost/admin/routes.js",
+      "mountPrefix": "/api/v1/admin/jobpost-quotas",
+      "mounted": true
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/admin/paywall/entitlements",
+      "middleware": [
+        "protect"
+      ],
+      "handler": "<inline handler>",
+      "controllerFile": null,
+      "routerFile": "src/modules/paywall/admin/routes.js",
+      "mountPrefix": "/api/v1/admin/paywall",
+      "mounted": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/admin/paywall/entitlements/:id/restore",
+      "middleware": [
+        "protect"
+      ],
+      "handler": "<inline handler>",
+      "controllerFile": null,
+      "routerFile": "src/modules/paywall/admin/routes.js",
+      "mountPrefix": "/api/v1/admin/paywall",
+      "mounted": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/admin/paywall/entitlements/:id/revoke",
+      "middleware": [
+        "protect"
+      ],
+      "handler": "<inline handler>",
+      "controllerFile": null,
+      "routerFile": "src/modules/paywall/admin/routes.js",
+      "mountPrefix": "/api/v1/admin/paywall",
+      "mounted": true
+    },
+    {
+      "method": "GET",
       "path": "/api/v1/admin/paywall/products",
       "middleware": [
-        "authenticate"
+        "protect"
       ],
       "handler": "<inline handler>",
       "controllerFile": null,
@@ -511,7 +595,7 @@
       "method": "POST",
       "path": "/api/v1/admin/paywall/products",
       "middleware": [
-        "authenticate"
+        "protect"
       ],
       "handler": "<inline handler>",
       "controllerFile": null,
@@ -523,7 +607,7 @@
       "method": "DELETE",
       "path": "/api/v1/admin/paywall/products/:code",
       "middleware": [
-        "authenticate"
+        "protect"
       ],
       "handler": "<inline handler>",
       "controllerFile": null,
@@ -535,7 +619,7 @@
       "method": "GET",
       "path": "/api/v1/admin/paywall/products/:code",
       "middleware": [
-        "authenticate"
+        "protect"
       ],
       "handler": "<inline handler>",
       "controllerFile": null,
@@ -547,7 +631,19 @@
       "method": "PUT",
       "path": "/api/v1/admin/paywall/products/:code",
       "middleware": [
-        "authenticate"
+        "protect"
+      ],
+      "handler": "<inline handler>",
+      "controllerFile": null,
+      "routerFile": "src/modules/paywall/admin/routes.js",
+      "mountPrefix": "/api/v1/admin/paywall",
+      "mounted": true
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/admin/paywall/products/stats",
+      "middleware": [
+        "protect"
       ],
       "handler": "<inline handler>",
       "controllerFile": null,
@@ -559,7 +655,19 @@
       "method": "GET",
       "path": "/api/v1/admin/paywall/revenue",
       "middleware": [
-        "authenticate"
+        "protect"
+      ],
+      "handler": "<inline handler>",
+      "controllerFile": null,
+      "routerFile": "src/modules/paywall/admin/routes.js",
+      "mountPrefix": "/api/v1/admin/paywall",
+      "mounted": true
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/admin/paywall/revenue/summary",
+      "middleware": [
+        "protect"
       ],
       "handler": "<inline handler>",
       "controllerFile": null,
@@ -631,8 +739,7 @@
       "method": "GET",
       "path": "/api/v1/admin/transactions",
       "middleware": [
-        "authenticate",
-        "authorizeRole(['ADMIN'])"
+        "...adminOnly"
       ],
       "handler": "getAllTransactions",
       "controllerFile": "src/modules/admin/controller.js",
@@ -677,11 +784,46 @@
       "mounted": true
     },
     {
+      "method": "GET",
+      "path": "/api/v1/admin/wallets",
+      "middleware": [
+        "...adminOnly"
+      ],
+      "handler": "getAllWallets",
+      "controllerFile": "src/modules/admin/controller.js",
+      "routerFile": "src/modules/admin/routes.js",
+      "mountPrefix": "/api/v1/admin",
+      "mounted": true
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/admin/wallets/:walletId",
+      "middleware": [
+        "...adminOnly"
+      ],
+      "handler": "getWalletById",
+      "controllerFile": "src/modules/admin/controller.js",
+      "routerFile": "src/modules/admin/routes.js",
+      "mountPrefix": "/api/v1/admin",
+      "mounted": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/admin/wallets/:walletId/adjust",
+      "middleware": [
+        "...adminOnly"
+      ],
+      "handler": "adjustWalletBalance",
+      "controllerFile": "src/modules/admin/controller.js",
+      "routerFile": "src/modules/admin/routes.js",
+      "mountPrefix": "/api/v1/admin",
+      "mounted": true
+    },
+    {
       "method": "POST",
       "path": "/api/v1/admin/wallets/:walletId/freeze-unfreeze",
       "middleware": [
-        "authenticate",
-        "authorizeRole(['ADMIN'])"
+        "...adminOnly"
       ],
       "handler": "freezeUnfreezeWallet",
       "controllerFile": "src/modules/admin/controller.js",
@@ -693,10 +835,33 @@
       "method": "POST",
       "path": "/api/v1/admin/wallets/:walletId/reconcile",
       "middleware": [
-        "authenticate",
-        "authorizeRole(['ADMIN'])"
+        "...adminOnly"
       ],
       "handler": "reconcileWallet",
+      "controllerFile": "src/modules/admin/controller.js",
+      "routerFile": "src/modules/admin/routes.js",
+      "mountPrefix": "/api/v1/admin",
+      "mounted": true
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/admin/wallets/:walletId/transactions",
+      "middleware": [
+        "...adminOnly"
+      ],
+      "handler": "getWalletTransactions",
+      "controllerFile": "src/modules/admin/controller.js",
+      "routerFile": "src/modules/admin/routes.js",
+      "mountPrefix": "/api/v1/admin",
+      "mounted": true
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/admin/wallets/stats",
+      "middleware": [
+        "...adminOnly"
+      ],
+      "handler": "getWalletStats",
       "controllerFile": "src/modules/admin/controller.js",
       "routerFile": "src/modules/admin/routes.js",
       "mountPrefix": "/api/v1/admin",
@@ -774,6 +939,26 @@
       "path": "/api/v1/auth/login-salonmaster",
       "middleware": [],
       "handler": "login",
+      "controllerFile": "src/Controller/AuthController/authController.js",
+      "routerFile": "src/Route/authRoute/authRoute.js",
+      "mountPrefix": "/api/v1/auth",
+      "mounted": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/auth/otp/send",
+      "middleware": [],
+      "handler": "sendLoginOtp",
+      "controllerFile": "src/Controller/AuthController/authController.js",
+      "routerFile": "src/Route/authRoute/authRoute.js",
+      "mountPrefix": "/api/v1/auth",
+      "mounted": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/auth/otp/verify",
+      "middleware": [],
+      "handler": "verifyLoginOtp",
       "controllerFile": "src/Controller/AuthController/authController.js",
       "routerFile": "src/Route/authRoute/authRoute.js",
       "mountPrefix": "/api/v1/auth",
@@ -867,7 +1052,9 @@
     {
       "method": "GET",
       "path": "/api/v1/candidate/getallcandidates",
-      "middleware": [],
+      "middleware": [
+        "optionalAuth"
+      ],
       "handler": "getAllCandidates",
       "controllerFile": "src/Controller/Workers/candidateController.js",
       "routerFile": "src/Route/Worker/candidateRoutes.js",
@@ -1181,7 +1368,9 @@
     {
       "method": "GET",
       "path": "/api/v1/getEmployees",
-      "middleware": [],
+      "middleware": [
+        "optionalAuth"
+      ],
       "handler": "getEmployees",
       "controllerFile": "src/Controller/importdummaydata/dummaydata.js",
       "routerFile": "src/Route/dummayData/dummaydataRoute.js",
@@ -1243,6 +1432,18 @@
         "protect"
       ],
       "handler": "getUserInterests",
+      "controllerFile": "src/Controller/InterestedController/InterestedController.js",
+      "routerFile": "src/Route/InterestedRoute/InterestedRoute.js",
+      "mountPrefix": "/api/v1/interested",
+      "mounted": true
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/interested/user-listings",
+      "middleware": [
+        "protect"
+      ],
+      "handler": "getInterestsForAllUserListings",
       "controllerFile": "src/Controller/InterestedController/InterestedController.js",
       "routerFile": "src/Route/InterestedRoute/InterestedRoute.js",
       "mountPrefix": "/api/v1/interested",
@@ -1315,7 +1516,9 @@
     {
       "method": "GET",
       "path": "/api/v1/jobandworker/getAllJobDetailsBySalon/:salonId",
-      "middleware": [],
+      "middleware": [
+        "optionalAuth"
+      ],
       "handler": "getAllJobDetailsBySalon",
       "controllerFile": "src/Controller/FindJobWorker/FindJobAndWorker.js",
       "routerFile": "src/Route/FindJobandWorker/FindJobWorker.js",
@@ -1325,7 +1528,9 @@
     {
       "method": "GET",
       "path": "/api/v1/jobandworker/job/:jobId/workers",
-      "middleware": [],
+      "middleware": [
+        "optionalAuth"
+      ],
       "handler": "findWorkersForJob",
       "controllerFile": "src/Controller/FindJobWorker/FindJobAndWorker.js",
       "routerFile": "src/Route/FindJobandWorker/FindJobWorker.js",
@@ -1335,7 +1540,9 @@
     {
       "method": "GET",
       "path": "/api/v1/jobandworker/worker/:candidateId/jobs",
-      "middleware": [],
+      "middleware": [
+        "optionalAuth"
+      ],
       "handler": "findJobsForWorker",
       "controllerFile": "src/Controller/FindJobWorker/FindJobAndWorker.js",
       "routerFile": "src/Route/FindJobandWorker/FindJobWorker.js",
@@ -1349,6 +1556,18 @@
         "protect"
       ],
       "handler": "scheduleInterview",
+      "controllerFile": "src/Controller/JOB/jobApplicationController.js",
+      "routerFile": "src/Route/JOB/jobApplicationRoutes.js",
+      "mountPrefix": "/api/v1/jobapp",
+      "mounted": true
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/jobapp/applications/:applicationId/profile",
+      "middleware": [
+        "protect"
+      ],
+      "handler": "getApplicationProfile",
       "controllerFile": "src/Controller/JOB/jobApplicationController.js",
       "routerFile": "src/Route/JOB/jobApplicationRoutes.js",
       "mountPrefix": "/api/v1/jobapp",
@@ -1417,7 +1636,9 @@
     {
       "method": "GET",
       "path": "/api/v1/jobpost",
-      "middleware": [],
+      "middleware": [
+        "optionalAuth"
+      ],
       "handler": "getAllJobPostings",
       "controllerFile": "src/Controller/JOB/jobPostingController.js",
       "routerFile": "src/Route/JOB/jobPostingRoutes.js",
@@ -1428,7 +1649,8 @@
       "method": "POST",
       "path": "/api/v1/jobpost",
       "middleware": [
-        "protect"
+        "protect",
+        "authorizeDomain('salon')"
       ],
       "handler": "createJobPosting",
       "controllerFile": "src/Controller/JOB/jobPostingController.js",
@@ -1476,9 +1698,87 @@
       "method": "POST",
       "path": "/api/v1/jobpost/:id/feature",
       "middleware": [
-        "protect"
+        "protect",
+        "authorizeDomain('salon')"
       ],
       "handler": "featureJobPosting",
+      "controllerFile": "src/Controller/JOB/jobPostingController.js",
+      "routerFile": "src/Route/JOB/jobPostingRoutes.js",
+      "mountPrefix": "/api/v1/jobpost",
+      "mounted": true
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/jobpost/:id/payment",
+      "middleware": [
+        "protect",
+        "authorizeDomain('salon')"
+      ],
+      "handler": "getJobPostingPaymentStatus",
+      "controllerFile": "src/Controller/JOB/jobPostingController.js",
+      "routerFile": "src/Route/JOB/jobPostingRoutes.js",
+      "mountPrefix": "/api/v1/jobpost",
+      "mounted": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/jobpost/:id/payment/free",
+      "middleware": [
+        "protect",
+        "authorizeDomain('salon')"
+      ],
+      "handler": "payJobPostingWithFreePost",
+      "controllerFile": "src/Controller/JOB/jobPostingController.js",
+      "routerFile": "src/Route/JOB/jobPostingRoutes.js",
+      "mountPrefix": "/api/v1/jobpost",
+      "mounted": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/jobpost/:id/payment/order",
+      "middleware": [
+        "protect",
+        "authorizeDomain('salon')"
+      ],
+      "handler": "createJobPostingPaymentOrder",
+      "controllerFile": "src/Controller/JOB/jobPostingController.js",
+      "routerFile": "src/Route/JOB/jobPostingRoutes.js",
+      "mountPrefix": "/api/v1/jobpost",
+      "mounted": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/jobpost/:id/payment/verify",
+      "middleware": [
+        "protect",
+        "authorizeDomain('salon')"
+      ],
+      "handler": "verifyJobPostingPayment",
+      "controllerFile": "src/Controller/JOB/jobPostingController.js",
+      "routerFile": "src/Route/JOB/jobPostingRoutes.js",
+      "mountPrefix": "/api/v1/jobpost",
+      "mounted": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/jobpost/:id/payment/wallet",
+      "middleware": [
+        "protect",
+        "authorizeDomain('salon')"
+      ],
+      "handler": "payJobPostingWithWallet",
+      "controllerFile": "src/Controller/JOB/jobPostingController.js",
+      "routerFile": "src/Route/JOB/jobPostingRoutes.js",
+      "mountPrefix": "/api/v1/jobpost",
+      "mounted": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/jobpost/:id/unlock-contact",
+      "middleware": [
+        "protect"
+      ],
+      "handler": "unlockJobSalonContact",
       "controllerFile": "src/Controller/JOB/jobPostingController.js",
       "routerFile": "src/Route/JOB/jobPostingRoutes.js",
       "mountPrefix": "/api/v1/jobpost",
@@ -1493,6 +1793,18 @@
         "upload.single('file')"
       ],
       "handler": "bulkUploadJobPostings",
+      "controllerFile": "src/Controller/JOB/jobPostingController.js",
+      "routerFile": "src/Route/JOB/jobPostingRoutes.js",
+      "mountPrefix": "/api/v1/jobpost",
+      "mounted": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/jobpost/candidates/:candidateId/unlock",
+      "middleware": [
+        "protect"
+      ],
+      "handler": "unlockCandidateContact",
       "controllerFile": "src/Controller/JOB/jobPostingController.js",
       "routerFile": "src/Route/JOB/jobPostingRoutes.js",
       "mountPrefix": "/api/v1/jobpost",
@@ -1529,6 +1841,29 @@
         "protect"
       ],
       "handler": "getRequestedCandidatesForSalon",
+      "controllerFile": "src/Controller/JOB/jobPostingController.js",
+      "routerFile": "src/Route/JOB/jobPostingRoutes.js",
+      "mountPrefix": "/api/v1/jobpost",
+      "mounted": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/jobpost/payment/webhook",
+      "middleware": [],
+      "handler": "jobPostingPaymentWebhook",
+      "controllerFile": "src/Controller/JOB/jobPostingController.js",
+      "routerFile": "src/Route/JOB/jobPostingRoutes.js",
+      "mountPrefix": "/api/v1/jobpost",
+      "mounted": true
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/jobpost/quota",
+      "middleware": [
+        "protect",
+        "authorizeDomain('salon')"
+      ],
+      "handler": "getJobPostingQuota",
       "controllerFile": "src/Controller/JOB/jobPostingController.js",
       "routerFile": "src/Route/JOB/jobPostingRoutes.js",
       "mountPrefix": "/api/v1/jobpost",
@@ -2825,9 +3160,23 @@
     {
       "method": "GET",
       "path": "/api/v1/salon/:salonId",
-      "middleware": [],
+      "middleware": [
+        "optionalAuth"
+      ],
       "handler": "<inline handler>",
       "controllerFile": null,
+      "routerFile": "src/Route/Salon/salonRoutes.js",
+      "mountPrefix": "/api/v1/salon",
+      "mounted": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/salon/:salonId/unlock-contact",
+      "middleware": [
+        "protect"
+      ],
+      "handler": "unlockSalonContact",
+      "controllerFile": "src/Controller/Salon/salonController.js",
       "routerFile": "src/Route/Salon/salonRoutes.js",
       "mountPrefix": "/api/v1/salon",
       "mounted": true
@@ -2999,7 +3348,9 @@
     {
       "method": "GET",
       "path": "/api/v1/salon/getallsalon",
-      "middleware": [],
+      "middleware": [
+        "optionalAuth"
+      ],
       "handler": "getAllSalon",
       "controllerFile": "src/Controller/Salon/salonController.js",
       "routerFile": "src/Route/Salon/salonRoutes.js",
@@ -3105,7 +3456,9 @@
     {
       "method": "GET",
       "path": "/api/v1/show/getcandidates",
-      "middleware": [],
+      "middleware": [
+        "optionalAuth"
+      ],
       "handler": "getAvailableCandidates",
       "controllerFile": "src/Controller/ShowData/getCandidate.js",
       "routerFile": "src/Route/ShowData/ShowDataRoute.js",
@@ -3115,8 +3468,22 @@
     {
       "method": "GET",
       "path": "/api/v1/show/getjob",
-      "middleware": [],
+      "middleware": [
+        "optionalAuth"
+      ],
       "handler": "getJobPostings",
+      "controllerFile": "src/Controller/ShowData/getCandidate.js",
+      "routerFile": "src/Route/ShowData/ShowDataRoute.js",
+      "mountPrefix": "/api/v1/show",
+      "mounted": true
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/show/getjob/:jobId",
+      "middleware": [
+        "optionalAuth"
+      ],
+      "handler": "getjobdeatils",
       "controllerFile": "src/Controller/ShowData/getCandidate.js",
       "routerFile": "src/Route/ShowData/ShowDataRoute.js",
       "mountPrefix": "/api/v1/show",
@@ -3182,9 +3549,630 @@
       "mounted": true
     },
     {
+      "method": "POST",
+      "path": "/api/v1/training/admin/purchases",
+      "middleware": [
+        "protect"
+      ],
+      "handler": "<inline handler>",
+      "controllerFile": null,
+      "routerFile": "src/Route/Training/training.routes.js",
+      "mountPrefix": "/api/v1/training",
+      "mounted": true
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v1/training/admin/purchases/:id/refund",
+      "middleware": [
+        "protect"
+      ],
+      "handler": "<inline handler>",
+      "controllerFile": null,
+      "routerFile": "src/Route/Training/training.routes.js",
+      "mountPrefix": "/api/v1/training",
+      "mounted": true
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/v1/training/comments/:id",
+      "middleware": [
+        "protect",
+        "writeLimit"
+      ],
+      "handler": "deleteComment",
+      "controllerFile": "src/Controller/Training/engagement.js",
+      "routerFile": "src/Route/Training/training.routes.js",
+      "mountPrefix": "/api/v1/training",
+      "mounted": true
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/v1/training/comments/:id",
+      "middleware": [
+        "protect",
+        "writeLimit"
+      ],
+      "handler": "editComment",
+      "controllerFile": "src/Controller/Training/engagement.js",
+      "routerFile": "src/Route/Training/training.routes.js",
+      "mountPrefix": "/api/v1/training",
+      "mounted": true
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/v1/training/comments/:id/like",
+      "middleware": [
+        "protect",
+        "writeLimit"
+      ],
+      "handler": "likeComment(false)",
+      "controllerFile": "src/Controller/Training/engagement.js",
+      "routerFile": "src/Route/Training/training.routes.js",
+      "mountPrefix": "/api/v1/training",
+      "mounted": true
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v1/training/comments/:id/like",
+      "middleware": [
+        "protect",
+        "writeLimit"
+      ],
+      "handler": "likeComment(true)",
+      "controllerFile": "src/Controller/Training/engagement.js",
+      "routerFile": "src/Route/Training/training.routes.js",
+      "mountPrefix": "/api/v1/training",
+      "mounted": true
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v1/training/comments/:id/pin",
+      "middleware": [
+        "protect"
+      ],
+      "handler": "pinComment",
+      "controllerFile": "src/Controller/Training/engagement.js",
+      "routerFile": "src/Route/Training/training.routes.js",
+      "mountPrefix": "/api/v1/training",
+      "mounted": true
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/training/comments/:id/replies",
+      "middleware": [
+        "optionalAuth"
+      ],
+      "handler": "listReplies",
+      "controllerFile": "src/Controller/Training/engagement.js",
+      "routerFile": "src/Route/Training/training.routes.js",
+      "mountPrefix": "/api/v1/training",
+      "mounted": true
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/training/courses",
+      "middleware": [],
+      "handler": "listCourses",
+      "controllerFile": "src/Controller/Training/course.js",
+      "routerFile": "src/Route/Training/training.routes.js",
+      "mountPrefix": "/api/v1/training",
+      "mounted": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/training/courses",
+      "middleware": [
+        "protect"
+      ],
+      "handler": "createCourse",
+      "controllerFile": "src/Controller/Training/course.js",
+      "routerFile": "src/Route/Training/training.routes.js",
+      "mountPrefix": "/api/v1/training",
+      "mounted": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/training/courses/:courseId/lessons",
+      "middleware": [
+        "protect"
+      ],
+      "handler": "addLesson",
+      "controllerFile": "src/Controller/Training/lesson.js",
+      "routerFile": "src/Route/Training/training.routes.js",
+      "mountPrefix": "/api/v1/training",
+      "mounted": true
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v1/training/courses/:courseId/lessons/reorder",
+      "middleware": [
+        "protect"
+      ],
+      "handler": "reorderLessons",
+      "controllerFile": "src/Controller/Training/lesson.js",
+      "routerFile": "src/Route/Training/training.routes.js",
+      "mountPrefix": "/api/v1/training",
+      "mounted": true
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/v1/training/courses/:id",
+      "middleware": [
+        "protect"
+      ],
+      "handler": "deleteCourse",
+      "controllerFile": "src/Controller/Training/course.js",
+      "routerFile": "src/Route/Training/training.routes.js",
+      "mountPrefix": "/api/v1/training",
+      "mounted": true
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/training/courses/:id",
+      "middleware": [
+        "optionalAuth"
+      ],
+      "handler": "getCourse",
+      "controllerFile": "src/Controller/Training/course.js",
+      "routerFile": "src/Route/Training/training.routes.js",
+      "mountPrefix": "/api/v1/training",
+      "mounted": true
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v1/training/courses/:id",
+      "middleware": [
+        "protect"
+      ],
+      "handler": "updateCourse",
+      "controllerFile": "src/Controller/Training/course.js",
+      "routerFile": "src/Route/Training/training.routes.js",
+      "mountPrefix": "/api/v1/training",
+      "mounted": true
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/v1/training/courses/:id/permanent",
+      "middleware": [
+        "protect"
+      ],
+      "handler": "destroyCourse",
+      "controllerFile": "src/Controller/Training/course.js",
+      "routerFile": "src/Route/Training/training.routes.js",
+      "mountPrefix": "/api/v1/training",
+      "mounted": true
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v1/training/courses/:id/publish",
+      "middleware": [
+        "protect"
+      ],
+      "handler": "publishCourse",
+      "controllerFile": "src/Controller/Training/course.js",
+      "routerFile": "src/Route/Training/training.routes.js",
+      "mountPrefix": "/api/v1/training",
+      "mounted": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/training/courses/:id/purchase/wallet",
+      "middleware": [
+        "protect",
+        "writeLimit"
+      ],
+      "handler": "buyWithWallet",
+      "controllerFile": "src/Controller/Training/purchase.js",
+      "routerFile": "src/Route/Training/training.routes.js",
+      "mountPrefix": "/api/v1/training",
+      "mounted": true
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v1/training/courses/:id/restore",
+      "middleware": [
+        "protect"
+      ],
+      "handler": "restoreCourse",
+      "controllerFile": "src/Controller/Training/course.js",
+      "routerFile": "src/Route/Training/training.routes.js",
+      "mountPrefix": "/api/v1/training",
+      "mounted": true
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v1/training/courses/:id/unpublish",
+      "middleware": [
+        "protect"
+      ],
+      "handler": "unpublishCourse",
+      "controllerFile": "src/Controller/Training/course.js",
+      "routerFile": "src/Route/Training/training.routes.js",
+      "mountPrefix": "/api/v1/training",
+      "mounted": true
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/v1/training/lessons/:id",
+      "middleware": [
+        "protect"
+      ],
+      "handler": "deleteLesson",
+      "controllerFile": "src/Controller/Training/lesson.js",
+      "routerFile": "src/Route/Training/training.routes.js",
+      "mountPrefix": "/api/v1/training",
+      "mounted": true
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v1/training/lessons/:id",
+      "middleware": [
+        "protect"
+      ],
+      "handler": "updateLesson",
+      "controllerFile": "src/Controller/Training/lesson.js",
+      "routerFile": "src/Route/Training/training.routes.js",
+      "mountPrefix": "/api/v1/training",
+      "mounted": true
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/training/lessons/:id/comments",
+      "middleware": [
+        "optionalAuth"
+      ],
+      "handler": "listComments",
+      "controllerFile": "src/Controller/Training/engagement.js",
+      "routerFile": "src/Route/Training/training.routes.js",
+      "mountPrefix": "/api/v1/training",
+      "mounted": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/training/lessons/:id/comments",
+      "middleware": [
+        "protect",
+        "writeLimit"
+      ],
+      "handler": "addComment",
+      "controllerFile": "src/Controller/Training/engagement.js",
+      "routerFile": "src/Route/Training/training.routes.js",
+      "mountPrefix": "/api/v1/training",
+      "mounted": true
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/v1/training/lessons/:id/like",
+      "middleware": [
+        "protect",
+        "writeLimit"
+      ],
+      "handler": "likeLesson(false)",
+      "controllerFile": "src/Controller/Training/engagement.js",
+      "routerFile": "src/Route/Training/training.routes.js",
+      "mountPrefix": "/api/v1/training",
+      "mounted": true
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v1/training/lessons/:id/like",
+      "middleware": [
+        "protect",
+        "writeLimit"
+      ],
+      "handler": "likeLesson(true)",
+      "controllerFile": "src/Controller/Training/engagement.js",
+      "routerFile": "src/Route/Training/training.routes.js",
+      "mountPrefix": "/api/v1/training",
+      "mounted": true
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/training/lessons/:id/play",
+      "middleware": [
+        "optionalAuth"
+      ],
+      "handler": "playLesson",
+      "controllerFile": "src/Controller/Training/lesson.js",
+      "routerFile": "src/Route/Training/training.routes.js",
+      "mountPrefix": "/api/v1/training",
+      "mounted": true
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/training/lessons/:id/preview",
+      "middleware": [
+        "optionalAuth"
+      ],
+      "handler": "previewLesson",
+      "controllerFile": "src/Controller/Training/lesson.js",
+      "routerFile": "src/Route/Training/training.routes.js",
+      "mountPrefix": "/api/v1/training",
+      "mounted": true
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v1/training/lessons/:id/progress",
+      "middleware": [
+        "protect"
+      ],
+      "handler": "saveProgress",
+      "controllerFile": "src/Controller/Training/engagement.js",
+      "routerFile": "src/Route/Training/training.routes.js",
+      "mountPrefix": "/api/v1/training",
+      "mounted": true
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v1/training/lessons/:id/publish",
+      "middleware": [
+        "protect"
+      ],
+      "handler": "publishLesson",
+      "controllerFile": "src/Controller/Training/lesson.js",
+      "routerFile": "src/Route/Training/training.routes.js",
+      "mountPrefix": "/api/v1/training",
+      "mounted": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/training/lessons/:id/purchase/wallet",
+      "middleware": [
+        "protect",
+        "writeLimit"
+      ],
+      "handler": "buyLessonWithWallet",
+      "controllerFile": "src/Controller/Training/purchase.js",
+      "routerFile": "src/Route/Training/training.routes.js",
+      "mountPrefix": "/api/v1/training",
+      "mounted": true
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v1/training/lessons/:id/restore",
+      "middleware": [
+        "protect"
+      ],
+      "handler": "restoreLesson",
+      "controllerFile": "src/Controller/Training/lesson.js",
+      "routerFile": "src/Route/Training/training.routes.js",
+      "mountPrefix": "/api/v1/training",
+      "mounted": true
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v1/training/lessons/:id/unpublish",
+      "middleware": [
+        "protect"
+      ],
+      "handler": "unpublishLesson",
+      "controllerFile": "src/Controller/Training/lesson.js",
+      "routerFile": "src/Route/Training/training.routes.js",
+      "mountPrefix": "/api/v1/training",
+      "mounted": true
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/training/manage/courses",
+      "middleware": [
+        "protect"
+      ],
+      "handler": "manageCourses",
+      "controllerFile": "src/Controller/Training/course.js",
+      "routerFile": "src/Route/Training/training.routes.js",
+      "mountPrefix": "/api/v1/training",
+      "mounted": true
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/training/manage/courses/:id",
+      "middleware": [
+        "protect"
+      ],
+      "handler": "manageCourse",
+      "controllerFile": "src/Controller/Training/course.js",
+      "routerFile": "src/Route/Training/training.routes.js",
+      "mountPrefix": "/api/v1/training",
+      "mounted": true
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/training/manage/courses/:id/engagement",
+      "middleware": [
+        "protect"
+      ],
+      "handler": "courseEngagement",
+      "controllerFile": "src/Controller/Training/analytics.js",
+      "routerFile": "src/Route/Training/training.routes.js",
+      "mountPrefix": "/api/v1/training",
+      "mounted": true
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/training/manage/engagement",
+      "middleware": [
+        "protect"
+      ],
+      "handler": "overview",
+      "controllerFile": "src/Controller/Training/analytics.js",
+      "routerFile": "src/Route/Training/training.routes.js",
+      "mountPrefix": "/api/v1/training",
+      "mounted": true
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/training/manage/providers",
+      "middleware": [
+        "protect"
+      ],
+      "handler": "manageProviders",
+      "controllerFile": "src/Controller/Training/provider.js",
+      "routerFile": "src/Route/Training/training.routes.js",
+      "mountPrefix": "/api/v1/training",
+      "mounted": true
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/training/manage/purchases",
+      "middleware": [
+        "protect"
+      ],
+      "handler": "listPurchases",
+      "controllerFile": "src/Controller/Training/analytics.js",
+      "routerFile": "src/Route/Training/training.routes.js",
+      "mountPrefix": "/api/v1/training",
+      "mounted": true
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/training/me/continue-watching",
+      "middleware": [
+        "protect"
+      ],
+      "handler": "continueWatching",
+      "controllerFile": "src/Controller/Training/engagement.js",
+      "routerFile": "src/Route/Training/training.routes.js",
+      "mountPrefix": "/api/v1/training",
+      "mounted": true
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/training/me/purchases",
+      "middleware": [
+        "protect"
+      ],
+      "handler": "myPurchases",
+      "controllerFile": "src/Controller/Training/lesson.js",
+      "routerFile": "src/Route/Training/training.routes.js",
+      "mountPrefix": "/api/v1/training",
+      "mounted": true
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/training/providers",
+      "middleware": [],
+      "handler": "listProviders",
+      "controllerFile": "src/Controller/Training/provider.js",
+      "routerFile": "src/Route/Training/training.routes.js",
+      "mountPrefix": "/api/v1/training",
+      "mounted": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/training/providers",
+      "middleware": [
+        "protect"
+      ],
+      "handler": "createProvider",
+      "controllerFile": "src/Controller/Training/provider.js",
+      "routerFile": "src/Route/Training/training.routes.js",
+      "mountPrefix": "/api/v1/training",
+      "mounted": true
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/v1/training/providers/:id",
+      "middleware": [
+        "protect"
+      ],
+      "handler": "deleteProvider",
+      "controllerFile": "src/Controller/Training/provider.js",
+      "routerFile": "src/Route/Training/training.routes.js",
+      "mountPrefix": "/api/v1/training",
+      "mounted": true
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v1/training/providers/:id",
+      "middleware": [
+        "protect"
+      ],
+      "handler": "updateProvider",
+      "controllerFile": "src/Controller/Training/provider.js",
+      "routerFile": "src/Route/Training/training.routes.js",
+      "mountPrefix": "/api/v1/training",
+      "mounted": true
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v1/training/providers/:id/restore",
+      "middleware": [
+        "protect"
+      ],
+      "handler": "restoreProvider",
+      "controllerFile": "src/Controller/Training/provider.js",
+      "routerFile": "src/Route/Training/training.routes.js",
+      "mountPrefix": "/api/v1/training",
+      "mounted": true
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/training/providers/:idOrSlug",
+      "middleware": [],
+      "handler": "getProvider",
+      "controllerFile": "src/Controller/Training/provider.js",
+      "routerFile": "src/Route/Training/training.routes.js",
+      "mountPrefix": "/api/v1/training",
+      "mounted": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/training/purchase/quote",
+      "middleware": [
+        "protect"
+      ],
+      "handler": "quoteCart",
+      "controllerFile": "src/Controller/Training/purchase.js",
+      "routerFile": "src/Route/Training/training.routes.js",
+      "mountPrefix": "/api/v1/training",
+      "mounted": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/training/purchase/wallet",
+      "middleware": [
+        "protect",
+        "writeLimit"
+      ],
+      "handler": "buyCartWithWallet",
+      "controllerFile": "src/Controller/Training/purchase.js",
+      "routerFile": "src/Route/Training/training.routes.js",
+      "mountPrefix": "/api/v1/training",
+      "mounted": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/training/upload/thumbnail",
+      "middleware": [
+        "protect",
+        "imageUpload.single('image')"
+      ],
+      "handler": "<inline handler>",
+      "controllerFile": null,
+      "routerFile": "src/Route/Training/training.routes.js",
+      "mountPrefix": "/api/v1/training",
+      "mounted": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/training/upload/video",
+      "middleware": [
+        "protect",
+        "writeLimit",
+        "videoUpload.single('video')"
+      ],
+      "handler": "<inline handler>",
+      "controllerFile": null,
+      "routerFile": "src/Route/Training/training.routes.js",
+      "mountPrefix": "/api/v1/training",
+      "mounted": true
+    },
+    {
       "method": "GET",
       "path": "/api/v1/trakingroute/:userId/profile",
-      "middleware": [],
+      "middleware": [
+        "optionalAuth"
+      ],
       "handler": "getUserProfileById",
       "controllerFile": "src/Controller/userTrakingSystem/userTraking.js",
       "routerFile": "src/Route/UserTraking/UserTrakingRoute.js",
@@ -3194,266 +4182,13 @@
     {
       "method": "GET",
       "path": "/api/v1/trakingroute/getAllUsers",
-      "middleware": [],
+      "middleware": [
+        "optionalAuth"
+      ],
       "handler": "getAllUsers",
       "controllerFile": "src/Controller/userTrakingSystem/userTraking.js",
       "routerFile": "src/Route/UserTraking/UserTrakingRoute.js",
       "mountPrefix": "/api/v1/trakingroute",
-      "mounted": true
-    },
-    {
-      "method": "GET",
-      "path": "/api/v1/tranging/checkPurchaseVideo/:videoId",
-      "middleware": [
-        "protect"
-      ],
-      "handler": "checkPurchaseVideo",
-      "controllerFile": "src/Controller/Tranginvideo/Trangin.js",
-      "routerFile": "src/Route/Trangin/Trangin.js",
-      "mountPrefix": "/api/v1/tranging",
-      "mounted": true
-    },
-    {
-      "method": "GET",
-      "path": "/api/v1/tranging/getAll/Videos",
-      "middleware": [],
-      "handler": "getAllVideos",
-      "controllerFile": "src/Controller/Tranginvideo/Trangin.js",
-      "routerFile": "src/Route/Trangin/Trangin.js",
-      "mountPrefix": "/api/v1/tranging",
-      "mounted": true
-    },
-    {
-      "method": "GET",
-      "path": "/api/v1/tranging/getPurchasedTrainingVideos",
-      "middleware": [
-        "protect"
-      ],
-      "handler": "getPurchasedTrainingVideos",
-      "controllerFile": "src/Controller/Tranginvideo/Trangin.js",
-      "routerFile": "src/Route/Trangin/Trangin.js",
-      "mountPrefix": "/api/v1/tranging",
-      "mounted": true
-    },
-    {
-      "method": "GET",
-      "path": "/api/v1/tranging/getVideoById/:id",
-      "middleware": [
-        "protect"
-      ],
-      "handler": "getVideoById",
-      "controllerFile": "src/Controller/Tranginvideo/Trangin.js",
-      "routerFile": "src/Route/Trangin/Trangin.js",
-      "mountPrefix": "/api/v1/tranging",
-      "mounted": true
-    },
-    {
-      "method": "GET",
-      "path": "/api/v1/tranging/trending-videos",
-      "middleware": [],
-      "handler": "getAllTrendingVideos",
-      "controllerFile": "src/Controller/Tranginvideo/Trangin.js",
-      "routerFile": "src/Route/Trangin/Trangin.js",
-      "mountPrefix": "/api/v1/tranging",
-      "mounted": true
-    },
-    {
-      "method": "POST",
-      "path": "/api/v1/tranging/trending-videos",
-      "middleware": [
-        "protect",
-        "upload.single(\"thumbnail\")"
-      ],
-      "handler": "createtrendingVideo",
-      "controllerFile": "src/Controller/Tranginvideo/Trangin.js",
-      "routerFile": "src/Route/Trangin/Trangin.js",
-      "mountPrefix": "/api/v1/tranging",
-      "mounted": true
-    },
-    {
-      "method": "GET",
-      "path": "/api/v1/tranging/trending-videos/:id",
-      "middleware": [
-        "protect"
-      ],
-      "handler": "getTrainingVideoById",
-      "controllerFile": "src/Controller/Tranginvideo/Trangin.js",
-      "routerFile": "src/Route/Trangin/Trangin.js",
-      "mountPrefix": "/api/v1/tranging",
-      "mounted": true
-    },
-    {
-      "method": "DELETE",
-      "path": "/api/v1/tranging/trending-videos/:videoId",
-      "middleware": [
-        "protect"
-      ],
-      "handler": "softDeleteVideo",
-      "controllerFile": "src/Controller/Tranginvideo/Trangin.js",
-      "routerFile": "src/Route/Trangin/Trangin.js",
-      "mountPrefix": "/api/v1/tranging",
-      "mounted": true
-    },
-    {
-      "method": "PUT",
-      "path": "/api/v1/tranging/trending-videos/:videoId",
-      "middleware": [
-        "protect"
-      ],
-      "handler": "updateVideo",
-      "controllerFile": "src/Controller/Tranginvideo/Trangin.js",
-      "routerFile": "src/Route/Trangin/Trangin.js",
-      "mountPrefix": "/api/v1/tranging",
-      "mounted": true
-    },
-    {
-      "method": "POST",
-      "path": "/api/v1/tranging/trending-videos/:videoId/increment-view",
-      "middleware": [],
-      "handler": "incrementView",
-      "controllerFile": "src/Controller/Tranginvideo/Trangin.js",
-      "routerFile": "src/Route/Trangin/Trangin.js",
-      "mountPrefix": "/api/v1/tranging",
-      "mounted": true
-    },
-    {
-      "method": "POST",
-      "path": "/api/v1/tranging/trending-videos/:videoId/like",
-      "middleware": [
-        "protect"
-      ],
-      "handler": "likeVideo",
-      "controllerFile": "src/Controller/Tranginvideo/Trangin.js",
-      "routerFile": "src/Route/Trangin/Trangin.js",
-      "mountPrefix": "/api/v1/tranging",
-      "mounted": true
-    },
-    {
-      "method": "PATCH",
-      "path": "/api/v1/tranging/trending-videos/:videoId/toggle-active",
-      "middleware": [
-        "protect"
-      ],
-      "handler": "toggleVideoActive",
-      "controllerFile": "src/Controller/Tranginvideo/Trangin.js",
-      "routerFile": "src/Route/Trangin/Trangin.js",
-      "mountPrefix": "/api/v1/tranging",
-      "mounted": true
-    },
-    {
-      "method": "PATCH",
-      "path": "/api/v1/tranging/trending-videos/:videoId/update-access-type",
-      "middleware": [
-        "protect"
-      ],
-      "handler": "updateAccessType",
-      "controllerFile": "src/Controller/Tranginvideo/Trangin.js",
-      "routerFile": "src/Route/Trangin/Trangin.js",
-      "mountPrefix": "/api/v1/tranging",
-      "mounted": true
-    },
-    {
-      "method": "PATCH",
-      "path": "/api/v1/tranging/trending-videos/:videoId/update-youtube-privacy",
-      "middleware": [
-        "protect"
-      ],
-      "handler": "updateYoutubePrivacy",
-      "controllerFile": "src/Controller/Tranginvideo/Trangin.js",
-      "routerFile": "src/Route/Trangin/Trangin.js",
-      "mountPrefix": "/api/v1/tranging",
-      "mounted": true
-    },
-    {
-      "method": "GET",
-      "path": "/api/v1/TraningVideos",
-      "middleware": [],
-      "handler": "getTrendingVideos",
-      "controllerFile": "src/Controller/Tranginvideo/TrendingVideo.js",
-      "routerFile": "src/Route/SuperAdmin/TraningVideosRoute/TraningVideosRoute.js",
-      "mountPrefix": "/api/v1/TraningVideos",
-      "mounted": true
-    },
-    {
-      "method": "POST",
-      "path": "/api/v1/TraningVideos",
-      "middleware": [
-        "protect"
-      ],
-      "handler": "createTrendingVideo",
-      "controllerFile": "src/Controller/Tranginvideo/TrendingVideo.js",
-      "routerFile": "src/Route/SuperAdmin/TraningVideosRoute/TraningVideosRoute.js",
-      "mountPrefix": "/api/v1/TraningVideos",
-      "mounted": true
-    },
-    {
-      "method": "DELETE",
-      "path": "/api/v1/TraningVideos/:id",
-      "middleware": [
-        "protect"
-      ],
-      "handler": "softDeleteTrendingVideo",
-      "controllerFile": "src/Controller/Tranginvideo/TrendingVideo.js",
-      "routerFile": "src/Route/SuperAdmin/TraningVideosRoute/TraningVideosRoute.js",
-      "mountPrefix": "/api/v1/TraningVideos",
-      "mounted": true
-    },
-    {
-      "method": "GET",
-      "path": "/api/v1/TraningVideos/:id",
-      "middleware": [],
-      "handler": "getTrendingVideoById",
-      "controllerFile": "src/Controller/Tranginvideo/TrendingVideo.js",
-      "routerFile": "src/Route/SuperAdmin/TraningVideosRoute/TraningVideosRoute.js",
-      "mountPrefix": "/api/v1/TraningVideos",
-      "mounted": true
-    },
-    {
-      "method": "PUT",
-      "path": "/api/v1/TraningVideos/:id",
-      "middleware": [
-        "protect"
-      ],
-      "handler": "updateTrendingVideo",
-      "controllerFile": "src/Controller/Tranginvideo/TrendingVideo.js",
-      "routerFile": "src/Route/SuperAdmin/TraningVideosRoute/TraningVideosRoute.js",
-      "mountPrefix": "/api/v1/TraningVideos",
-      "mounted": true
-    },
-    {
-      "method": "DELETE",
-      "path": "/api/v1/TraningVideos/:id/permanent",
-      "middleware": [
-        "protect"
-      ],
-      "handler": "permanentDeleteTrendingVideo",
-      "controllerFile": "src/Controller/Tranginvideo/TrendingVideo.js",
-      "routerFile": "src/Route/SuperAdmin/TraningVideosRoute/TraningVideosRoute.js",
-      "mountPrefix": "/api/v1/TraningVideos",
-      "mounted": true
-    },
-    {
-      "method": "PUT",
-      "path": "/api/v1/TraningVideos/:id/restore",
-      "middleware": [
-        "protect"
-      ],
-      "handler": "restoreTrendingVideo",
-      "controllerFile": "src/Controller/Tranginvideo/TrendingVideo.js",
-      "routerFile": "src/Route/SuperAdmin/TraningVideosRoute/TraningVideosRoute.js",
-      "mountPrefix": "/api/v1/TraningVideos",
-      "mounted": true
-    },
-    {
-      "method": "GET",
-      "path": "/api/v1/TraningVideos/userby",
-      "middleware": [
-        "protect"
-      ],
-      "handler": "getMyVideos",
-      "controllerFile": "src/Controller/Tranginvideo/TrendingVideo.js",
-      "routerFile": "src/Route/SuperAdmin/TraningVideosRoute/TraningVideosRoute.js",
-      "mountPrefix": "/api/v1/TraningVideos",
       "mounted": true
     },
     {
@@ -3649,6 +4384,7 @@
       "path": "/api/v1/wallet/credit",
       "middleware": [
         "authenticate",
+        "requireAdminRole",
         "validateBody(amountSchema)"
       ],
       "handler": "creditWallet",
@@ -4800,6 +5536,13 @@
           "notes": ""
         },
         {
+          "name": "resource_use_id",
+          "type": "String",
+          "required": "-",
+          "default": "—",
+          "notes": ""
+        },
+        {
           "name": "price_paise",
           "type": "Number",
           "required": "yes",
@@ -4814,11 +5557,18 @@
           "notes": ""
         },
         {
+          "name": "external_txn_id",
+          "type": "String",
+          "required": "-",
+          "default": "-",
+          "notes": ""
+        },
+        {
           "name": "granted_via",
           "type": "String",
           "required": "-",
           "default": "WALLET",
-          "notes": "enum: WALLET | HIRED | FREE | ADMIN | PREMIUM"
+          "notes": "enum: WALLET | RAZORPAY | HIRED | FREE | ADMIN | PREMIUM"
         },
         {
           "name": "status",
@@ -4843,7 +5593,7 @@
         }
       ],
       "indexes": [
-        "{ owner_id: 1, resource_type: 1, resource_id: 1 } { unique: true }",
+        "{ owner_id: 1, resource_type: 1, resource_id: 1, resource_use_id: 1 } { unique: true }",
         "{ resource_type: 1, resource_id: 1 }",
         "{ status: 1, createdAt: -1 }",
         "{ wallet_txn_id: 1 }"
@@ -5102,6 +5852,34 @@
           "notes": "ref: User; indexed"
         },
         {
+          "name": "createdBy",
+          "type": "ObjectId",
+          "required": "-",
+          "default": "-",
+          "notes": "ref: User; indexed"
+        },
+        {
+          "name": "phoneNormalized",
+          "type": "String",
+          "required": "-",
+          "default": "-",
+          "notes": "indexed"
+        },
+        {
+          "name": "verificationStatus",
+          "type": "String",
+          "required": "-",
+          "default": "unverified",
+          "notes": "enum: unverified | verified; indexed"
+        },
+        {
+          "name": "verifiedAt",
+          "type": "Date",
+          "required": "-",
+          "default": "-",
+          "notes": ""
+        },
+        {
           "name": "fullName",
           "type": "String",
           "required": "yes",
@@ -5111,7 +5889,7 @@
         {
           "name": "idDetails",
           "type": "String",
-          "required": "yes",
+          "required": "-",
           "default": "-",
           "notes": ""
         },
@@ -5861,6 +6639,48 @@
           "required": "-",
           "default": "null",
           "notes": ""
+        },
+        {
+          "name": "payment_status",
+          "type": "String",
+          "required": "-",
+          "default": "PENDING",
+          "notes": "enum: PENDING | PAID | FAILED | REFUNDED | WAIVED; indexed"
+        },
+        {
+          "name": "payment",
+          "type": "Mixed",
+          "required": "-",
+          "default": "-",
+          "notes": ""
+        },
+        {
+          "name": "posted_at",
+          "type": "Date",
+          "required": "-",
+          "default": "null",
+          "notes": ""
+        },
+        {
+          "name": "updates_used",
+          "type": "Number",
+          "required": "-",
+          "default": "0",
+          "notes": ""
+        },
+        {
+          "name": "max_updates",
+          "type": "Number",
+          "required": "-",
+          "default": "1",
+          "notes": ""
+        },
+        {
+          "name": "edit_history",
+          "type": "Array<Date>",
+          "required": "-",
+          "default": "-",
+          "notes": ""
         }
       ],
       "indexes": [
@@ -5869,7 +6689,132 @@
         "{ gender_preference: 1 }",
         "{ location: 1 }",
         "{ is_active: 1 }",
-        "{ is_featured: 1, featured_until: 1 }"
+        "{ is_featured: 1, featured_until: 1 }",
+        "{ payment_status: 1, is_active: 1 }",
+        "{ posted_at: -1 }"
+      ]
+    },
+    {
+      "name": "JobPostingPayment",
+      "file": "src/models/JobPostingPayment.js",
+      "fields": [
+        {
+          "name": "job_id",
+          "type": "ObjectId",
+          "required": "yes",
+          "default": "-",
+          "notes": "ref: JobPosting; indexed"
+        },
+        {
+          "name": "salon_id",
+          "type": "ObjectId",
+          "required": "yes",
+          "default": "-",
+          "notes": "ref: Salon"
+        },
+        {
+          "name": "owner_id",
+          "type": "ObjectId",
+          "required": "yes",
+          "default": "-",
+          "notes": "ref: User; indexed"
+        },
+        {
+          "name": "method",
+          "type": "String",
+          "required": "yes",
+          "default": "-",
+          "notes": "enum: WALLET | RAZORPAY | FREE | ADMIN"
+        },
+        {
+          "name": "amount_paise",
+          "type": "Number",
+          "required": "yes",
+          "default": "-",
+          "notes": ""
+        },
+        {
+          "name": "currency",
+          "type": "String",
+          "required": "-",
+          "default": "INR",
+          "notes": ""
+        },
+        {
+          "name": "status",
+          "type": "String",
+          "required": "-",
+          "default": "CREATED",
+          "notes": "enum: CREATED | PAID | FAILED | EXPIRED | REFUNDED; indexed"
+        },
+        {
+          "name": "entitlement_id",
+          "type": "ObjectId",
+          "required": "-",
+          "default": "null",
+          "notes": "ref: Entitlement"
+        },
+        {
+          "name": "wallet_id",
+          "type": "ObjectId",
+          "required": "-",
+          "default": "null",
+          "notes": "ref: WalletAccount"
+        },
+        {
+          "name": "wallet_txn_id",
+          "type": "String",
+          "required": "-",
+          "default": "null",
+          "notes": ""
+        },
+        {
+          "name": "razorpay_order_id",
+          "type": "String",
+          "required": "-",
+          "default": "-",
+          "notes": ""
+        },
+        {
+          "name": "razorpay_payment_id",
+          "type": "String",
+          "required": "-",
+          "default": "-",
+          "notes": ""
+        },
+        {
+          "name": "receipt",
+          "type": "String",
+          "required": "-",
+          "default": "-",
+          "notes": ""
+        },
+        {
+          "name": "failure_reason",
+          "type": "String",
+          "required": "-",
+          "default": "-",
+          "notes": ""
+        },
+        {
+          "name": "raw_payload",
+          "type": "Mixed",
+          "required": "-",
+          "default": "-",
+          "notes": ""
+        },
+        {
+          "name": "paid_at",
+          "type": "Date",
+          "required": "-",
+          "default": "null",
+          "notes": ""
+        }
+      ],
+      "indexes": [
+        "{ razorpay_order_id: 1 } { unique: true, sparse: true }",
+        "{ razorpay_payment_id: 1 } { unique: true, sparse: true }",
+        "{ job_id: 1, status: 1, createdAt: -1 }"
       ]
     },
     {
@@ -6522,7 +7467,6 @@
       ],
       "indexes": [
         "{ isActive: 1, priority: -1 }",
-        "{ slug: 1 }",
         "{ scope: 1, isActive: 1, priority: -1 }"
       ]
     },
@@ -7283,6 +8227,13 @@
           "required": "yes",
           "default": "-",
           "notes": "ref: User"
+        },
+        {
+          "name": "job_posting_quota",
+          "type": "Mixed",
+          "required": "-",
+          "default": "-",
+          "notes": ""
         }
       ],
       "indexes": [
@@ -7654,6 +8605,34 @@
           "required": "-",
           "default": "-",
           "notes": "ref: User; indexed"
+        },
+        {
+          "name": "createdBy",
+          "type": "ObjectId",
+          "required": "-",
+          "default": "-",
+          "notes": "ref: User; indexed"
+        },
+        {
+          "name": "phoneNormalized",
+          "type": "String",
+          "required": "-",
+          "default": "-",
+          "notes": "indexed"
+        },
+        {
+          "name": "verificationStatus",
+          "type": "String",
+          "required": "-",
+          "default": "unverified",
+          "notes": "enum: unverified | verified; indexed"
+        },
+        {
+          "name": "verifiedAt",
+          "type": "Date",
+          "required": "-",
+          "default": "-",
+          "notes": ""
         },
         {
           "name": "fullName",
@@ -8151,6 +9130,145 @@
       ]
     },
     {
+      "name": "TrainingCourse",
+      "file": "src/Modal/Training/Course.js",
+      "fields": [
+        {
+          "name": "category",
+          "type": "String",
+          "required": "yes",
+          "default": "-",
+          "notes": "enum: CATEGORIES"
+        },
+        {
+          "name": "format",
+          "type": "String",
+          "required": "yes",
+          "default": "-",
+          "notes": "enum: FORMATS"
+        },
+        {
+          "name": "provider",
+          "type": "ObjectId",
+          "required": "-",
+          "default": "null",
+          "notes": "ref: TrainingProvider"
+        },
+        {
+          "name": "title",
+          "type": "String",
+          "required": "yes",
+          "default": "-",
+          "notes": ""
+        },
+        {
+          "name": "description",
+          "type": "String",
+          "required": "yes",
+          "default": "-",
+          "notes": ""
+        },
+        {
+          "name": "thumbnail",
+          "type": "String",
+          "required": "-",
+          "default": "null",
+          "notes": ""
+        },
+        {
+          "name": "tags",
+          "type": "Array<String>",
+          "required": "-",
+          "default": "-",
+          "notes": ""
+        },
+        {
+          "name": "language",
+          "type": "String",
+          "required": "-",
+          "default": "hi",
+          "notes": ""
+        },
+        {
+          "name": "price",
+          "type": "Number",
+          "required": "-",
+          "default": "0",
+          "notes": ""
+        },
+        {
+          "name": "currency",
+          "type": "String",
+          "required": "-",
+          "default": "INR",
+          "notes": ""
+        },
+        {
+          "name": "status",
+          "type": "String",
+          "required": "-",
+          "default": "draft",
+          "notes": "enum: draft | published"
+        },
+        {
+          "name": "publishAt",
+          "type": "Date",
+          "required": "-",
+          "default": "null",
+          "notes": ""
+        },
+        {
+          "name": "isDeleted",
+          "type": "Boolean",
+          "required": "-",
+          "default": "false",
+          "notes": ""
+        },
+        {
+          "name": "deletedByAdmin",
+          "type": "Boolean",
+          "required": "-",
+          "default": "false",
+          "notes": ""
+        },
+        {
+          "name": "views",
+          "type": "Number",
+          "required": "-",
+          "default": "0",
+          "notes": ""
+        },
+        {
+          "name": "purchasesCount",
+          "type": "Number",
+          "required": "-",
+          "default": "0",
+          "notes": ""
+        },
+        {
+          "name": "createdBy",
+          "type": "ObjectId",
+          "required": "-",
+          "default": "-",
+          "notes": "ref: User"
+        },
+        {
+          "name": "legacyId",
+          "type": "ObjectId",
+          "required": "-",
+          "default": "-",
+          "notes": ""
+        }
+      ],
+      "indexes": [
+        "{ category: 1, isDeleted: 1, status: 1, publishAt: -1 }",
+        "{ provider: 1, isDeleted: 1, status: 1, publishAt: -1 }",
+        "{ views: -1 }",
+        "{ legacyId: 1 } { unique: true, sparse: true }",
+        "{ isDeleted: 1, createdAt: -1 }"
+      ]
+    },
+    {
       "name": "traininginstitute",
       "file": "src/Modal/traininginstitute/training_institute.js",
       "fields": [
@@ -8198,6 +9316,434 @@
         }
       ],
       "indexes": []
+    },
+    {
+      "name": "TrainingLedgerEntry",
+      "file": "src/models/TrainingLedgerEntry.js",
+      "fields": [
+        {
+          "name": "key",
+          "type": "String",
+          "required": "yes",
+          "default": "-",
+          "notes": "unique"
+        },
+        {
+          "name": "entryType",
+          "type": "String",
+          "required": "yes",
+          "default": "-",
+          "notes": "enum: PURCHASE | REFUND"
+        },
+        {
+          "name": "source",
+          "type": "String",
+          "required": "yes",
+          "default": "-",
+          "notes": "enum: WALLET | RAZORPAY | ADMIN"
+        },
+        {
+          "name": "user",
+          "type": "ObjectId",
+          "required": "yes",
+          "default": "-",
+          "notes": "ref: User"
+        },
+        {
+          "name": "course",
+          "type": "ObjectId",
+          "required": "yes",
+          "default": "-",
+          "notes": "ref: TrainingCourse"
+        },
+        {
+          "name": "lesson",
+          "type": "ObjectId",
+          "required": "-",
+          "default": "null",
+          "notes": "ref: TrainingLesson"
+        },
+        {
+          "name": "scope",
+          "type": "String",
+          "required": "-",
+          "default": "course",
+          "notes": "enum: course | lesson"
+        },
+        {
+          "name": "purchase",
+          "type": "ObjectId",
+          "required": "yes",
+          "default": "-",
+          "notes": "ref: TrainingCoursePurchase"
+        },
+        {
+          "name": "amount",
+          "type": "Number",
+          "required": "yes",
+          "default": "-",
+          "notes": ""
+        },
+        {
+          "name": "currency",
+          "type": "String",
+          "required": "-",
+          "default": "INR",
+          "notes": ""
+        },
+        {
+          "name": "paymentId",
+          "type": "String",
+          "required": "-",
+          "default": "-",
+          "notes": ""
+        },
+        {
+          "name": "walletTxnId",
+          "type": "String",
+          "required": "-",
+          "default": "-",
+          "notes": ""
+        },
+        {
+          "name": "createdBy",
+          "type": "ObjectId",
+          "required": "-",
+          "default": "-",
+          "notes": "ref: User"
+        },
+        {
+          "name": "meta",
+          "type": "Mixed",
+          "required": "-",
+          "default": "{}",
+          "notes": ""
+        }
+      ],
+      "indexes": [
+        "{ user: 1, createdAt: -1 }",
+        "{ course: 1, createdAt: -1 }",
+        "{ purchase: 1, entryType: 1 }",
+        "{ paymentId: 1 } { sparse: true }"
+      ]
+    },
+    {
+      "name": "TrainingLesson",
+      "file": "src/Modal/Training/Lesson.js",
+      "fields": [
+        {
+          "name": "course",
+          "type": "ObjectId",
+          "required": "yes",
+          "default": "-",
+          "notes": "ref: TrainingCourse"
+        },
+        {
+          "name": "title",
+          "type": "String",
+          "required": "yes",
+          "default": "-",
+          "notes": ""
+        },
+        {
+          "name": "description",
+          "type": "String",
+          "required": "-",
+          "default": "—",
+          "notes": ""
+        },
+        {
+          "name": "position",
+          "type": "Number",
+          "required": "-",
+          "default": "1",
+          "notes": ""
+        },
+        {
+          "name": "video",
+          "type": "Mixed",
+          "required": "-",
+          "default": "-",
+          "notes": ""
+        },
+        {
+          "name": "preview",
+          "type": "Mixed",
+          "required": "-",
+          "default": "-",
+          "notes": ""
+        },
+        {
+          "name": "price",
+          "type": "Number",
+          "required": "-",
+          "default": "0",
+          "notes": ""
+        },
+        {
+          "name": "purchasesCount",
+          "type": "Number",
+          "required": "-",
+          "default": "0",
+          "notes": ""
+        },
+        {
+          "name": "meetLink",
+          "type": "String",
+          "required": "-",
+          "default": "null",
+          "notes": ""
+        },
+        {
+          "name": "durationSeconds",
+          "type": "Number",
+          "required": "-",
+          "default": "-",
+          "notes": ""
+        },
+        {
+          "name": "thumbnail",
+          "type": "String",
+          "required": "-",
+          "default": "null",
+          "notes": ""
+        },
+        {
+          "name": "isFree",
+          "type": "Boolean",
+          "required": "-",
+          "default": "false",
+          "notes": ""
+        },
+        {
+          "name": "status",
+          "type": "String",
+          "required": "-",
+          "default": "draft",
+          "notes": "enum: draft | published"
+        },
+        {
+          "name": "publishAt",
+          "type": "Date",
+          "required": "-",
+          "default": "null",
+          "notes": ""
+        },
+        {
+          "name": "isDeleted",
+          "type": "Boolean",
+          "required": "-",
+          "default": "false",
+          "notes": ""
+        },
+        {
+          "name": "deletedByAdmin",
+          "type": "Boolean",
+          "required": "-",
+          "default": "false",
+          "notes": ""
+        },
+        {
+          "name": "onlyOne",
+          "type": "Boolean",
+          "required": "-",
+          "default": "false",
+          "notes": ""
+        },
+        {
+          "name": "views",
+          "type": "Number",
+          "required": "-",
+          "default": "0",
+          "notes": ""
+        },
+        {
+          "name": "likesCount",
+          "type": "Number",
+          "required": "-",
+          "default": "0",
+          "notes": ""
+        },
+        {
+          "name": "commentsCount",
+          "type": "Number",
+          "required": "-",
+          "default": "0",
+          "notes": ""
+        }
+      ],
+      "indexes": [
+        "{ course: 1, isDeleted: 1, position: 1 }",
+        "{ course: 1 } { name: 'one_video_per_single_course', unique: true, partialFilterExpression: { onlyOne: true, isDeleted: false }, }"
+      ]
+    },
+    {
+      "name": "TrainingLike",
+      "file": "src/Modal/Training/Engagement.js",
+      "fields": [
+        {
+          "name": "user",
+          "type": "ref('User')",
+          "required": "-",
+          "default": "-",
+          "notes": ""
+        },
+        {
+          "name": "targetType",
+          "type": "String",
+          "required": "yes",
+          "default": "-",
+          "notes": "enum: lesson | comment"
+        },
+        {
+          "name": "target",
+          "type": "ObjectId",
+          "required": "yes",
+          "default": "-",
+          "notes": ""
+        }
+      ],
+      "indexes": [
+        "{ user: 1, targetType: 1, target: 1 } { unique: true }",
+        "{ target: 1 }",
+        "{ lesson: 1, parent: 1, isPinned: -1, createdAt: -1 }",
+        "{ lesson: 1, parent: 1, isPinned: -1, likesCount: -1 }",
+        "{ user: 1, lesson: 1 } { unique: true }",
+        "{ user: 1, completed: 1, updatedAt: -1 }",
+        "{ user: 1, lesson: 1, day: 1 } { unique: true }",
+        "{ user: 1, course: 1, lesson: 1 } { unique: true }",
+        "{ paymentIds: 1 } { unique: true, sparse: true }",
+        "{ user: 1, status: 1, createdAt: -1 }",
+        "{ lesson: 1, status: 1 }"
+      ]
+    },
+    {
+      "name": "TrainingProvider",
+      "file": "src/Modal/Training/Provider.js",
+      "fields": [
+        {
+          "name": "type",
+          "type": "String",
+          "required": "yes",
+          "default": "-",
+          "notes": "enum: master | company"
+        },
+        {
+          "name": "name",
+          "type": "String",
+          "required": "yes",
+          "default": "-",
+          "notes": ""
+        },
+        {
+          "name": "slug",
+          "type": "String",
+          "required": "yes",
+          "default": "-",
+          "notes": "unique"
+        },
+        {
+          "name": "headline",
+          "type": "String",
+          "required": "-",
+          "default": "-",
+          "notes": ""
+        },
+        {
+          "name": "bio",
+          "type": "String",
+          "required": "-",
+          "default": "-",
+          "notes": ""
+        },
+        {
+          "name": "profileImage",
+          "type": "String",
+          "required": "-",
+          "default": "-",
+          "notes": ""
+        },
+        {
+          "name": "coverImage",
+          "type": "String",
+          "required": "-",
+          "default": "-",
+          "notes": ""
+        },
+        {
+          "name": "gallery",
+          "type": "Array<String>",
+          "required": "-",
+          "default": "-",
+          "notes": ""
+        },
+        {
+          "name": "experienceYears",
+          "type": "Number",
+          "required": "-",
+          "default": "-",
+          "notes": ""
+        },
+        {
+          "name": "specialties",
+          "type": "Array<String>",
+          "required": "-",
+          "default": "-",
+          "notes": ""
+        },
+        {
+          "name": "achievements",
+          "type": "Array<String>",
+          "required": "-",
+          "default": "-",
+          "notes": ""
+        },
+        {
+          "name": "website",
+          "type": "String",
+          "required": "-",
+          "default": "-",
+          "notes": ""
+        },
+        {
+          "name": "socialLinks",
+          "type": "Mixed",
+          "required": "-",
+          "default": "-",
+          "notes": ""
+        },
+        {
+          "name": "ownerUser",
+          "type": "ObjectId",
+          "required": "-",
+          "default": "-",
+          "notes": "ref: User; indexed"
+        },
+        {
+          "name": "sortOrder",
+          "type": "Number",
+          "required": "-",
+          "default": "0",
+          "notes": ""
+        },
+        {
+          "name": "isActive",
+          "type": "Boolean",
+          "required": "-",
+          "default": "true",
+          "notes": ""
+        },
+        {
+          "name": "isDeleted",
+          "type": "Boolean",
+          "required": "-",
+          "default": "false",
+          "notes": ""
+        }
+      ],
+      "indexes": [
+        "{ type: 1, isDeleted: 1, isActive: 1, sortOrder: 1, name: 1 }"
+      ]
     },
     {
       "name": "TrainingPurchase",
@@ -8412,6 +9958,34 @@
           "notes": "ref: User; indexed"
         },
         {
+          "name": "createdBy",
+          "type": "ObjectId",
+          "required": "-",
+          "default": "-",
+          "notes": "ref: User; indexed"
+        },
+        {
+          "name": "phoneNormalized",
+          "type": "String",
+          "required": "-",
+          "default": "-",
+          "notes": "indexed"
+        },
+        {
+          "name": "verificationStatus",
+          "type": "String",
+          "required": "-",
+          "default": "unverified",
+          "notes": "enum: unverified | verified; indexed"
+        },
+        {
+          "name": "verifiedAt",
+          "type": "Date",
+          "required": "-",
+          "default": "-",
+          "notes": ""
+        },
+        {
           "name": "fullName",
           "type": "String",
           "required": "yes",
@@ -8421,7 +9995,7 @@
         {
           "name": "idDetails",
           "type": "String",
-          "required": "yes",
+          "required": "-",
           "default": "-",
           "notes": ""
         },
@@ -8577,7 +10151,7 @@
           "type": "String",
           "required": "-",
           "default": "-",
-          "notes": "enum: PAYMENT_ORDER | TRANSFER | REFUND | HOLD | MANUAL"
+          "notes": "enum: PAYMENT_ORDER | TRANSFER | REFUND | HOLD | MANUAL | TRAINING_COURSE | TRAINING_LESSON | TRAINING_CART"
         },
         {
           "name": "referenceId",
@@ -8698,6 +10272,13 @@
           "notes": "indexed"
         },
         {
+          "name": "otp_only",
+          "type": "Boolean",
+          "required": "-",
+          "default": "false",
+          "notes": "indexed"
+        },
+        {
           "name": "permissions",
           "type": "Array<ObjectId>",
           "required": "-",
@@ -8723,7 +10304,7 @@
           "type": "String",
           "required": "-",
           "default": "-",
-          "notes": ""
+          "notes": "indexed"
         },
         {
           "name": "otp_verified",
@@ -9467,6 +11048,8 @@
         "googleAuth",
         "register",
         "verifyOtp",
+        "sendLoginOtp",
+        "verifyLoginOtp",
         "requestPasswordReset",
         "resetPassword",
         "resendOtp",
@@ -9663,6 +11246,7 @@
         "expressInterest",
         "getUserInterests",
         "getInterestsForUserListings",
+        "getInterestsForAllUserListings",
         "withdrawInterest",
         "getAllInterests",
         "deleteInterest"
@@ -9678,7 +11262,8 @@
         "getMyApplications",
         "updateApplicationStatus",
         "scheduleInterview",
-        "unlockApplicationContact"
+        "unlockApplicationContact",
+        "getApplicationProfile"
       ],
       "hasHeader": false
     },
@@ -9687,6 +11272,14 @@
       "purpose": "Request controller handlers.",
       "exports": [
         "createJobPosting",
+        "getJobPostingQuota",
+        "getJobPostingPaymentStatus",
+        "payJobPostingWithWallet",
+        "payJobPostingWithFreePost",
+        "createJobPostingPaymentOrder",
+        "settleJobPostingRazorpayPayment",
+        "verifyJobPostingPayment",
+        "jobPostingPaymentWebhook",
         "bulkUploadJobPostings",
         "getCandidateRequests",
         "getSuggestedCandidates",
@@ -9700,7 +11293,9 @@
         "getAllJobPost",
         "maskName",
         "getJobRequestsForCandidate",
-        "getRequestedCandidatesForSalon"
+        "getRequestedCandidatesForSalon",
+        "unlockCandidateContact",
+        "unlockJobSalonContact"
       ],
       "hasHeader": false
     },
@@ -9930,7 +11525,8 @@
         "getSalonProfile",
         "saveSalonProfile",
         "getAllSalon",
-        "getSalonById"
+        "getSalonById",
+        "unlockSalonContact"
       ],
       "hasHeader": false
     },
@@ -9961,7 +11557,8 @@
       "purpose": "Request controller handlers.",
       "exports": [
         "getAvailableCandidates",
-        "getJobPostings"
+        "getJobPostings",
+        "getjobdeatils"
       ],
       "hasHeader": false
     },
@@ -9992,7 +11589,8 @@
       "file": "src/Controller/sopandproductcontroller/SoproductController.js",
       "purpose": "Request controller handlers.",
       "exports": [
-        "getProductsGroupedByUser"
+        "getProductsGroupedByUser",
+        "getProductsById"
       ],
       "hasHeader": false
     },
@@ -10012,6 +11610,93 @@
         "getItemById"
       ],
       "hasHeader": false
+    },
+    {
+      "file": "src/Controller/Training/analytics.js",
+      "purpose": "Controller: request handling for training analytics.",
+      "exports": [
+        "overview",
+        "courseEngagement",
+        "listPurchases"
+      ],
+      "hasHeader": true
+    },
+    {
+      "file": "src/Controller/Training/course.js",
+      "purpose": "Controller: request handling for course.",
+      "exports": [
+        "listCourses",
+        "getCourse",
+        "manageCourses",
+        "manageCourse",
+        "createCourse",
+        "updateCourse",
+        "publishCourse",
+        "unpublishCourse",
+        "deleteCourse",
+        "restoreCourse",
+        "destroyCourse"
+      ],
+      "hasHeader": true
+    },
+    {
+      "file": "src/Controller/Training/engagement.js",
+      "purpose": "Controller: request handling for engagement.",
+      "exports": [
+        "likeLesson",
+        "likeComment",
+        "listComments",
+        "listReplies",
+        "addComment",
+        "editComment",
+        "deleteComment",
+        "pinComment",
+        "saveProgress",
+        "continueWatching"
+      ],
+      "hasHeader": true
+    },
+    {
+      "file": "src/Controller/Training/lesson.js",
+      "purpose": "Controller: request handling for lesson.",
+      "exports": [
+        "addLesson",
+        "updateLesson",
+        "publishLesson",
+        "unpublishLesson",
+        "deleteLesson",
+        "restoreLesson",
+        "reorderLessons",
+        "playLesson",
+        "previewLesson",
+        "myPurchases"
+      ],
+      "hasHeader": true
+    },
+    {
+      "file": "src/Controller/Training/provider.js",
+      "purpose": "Controller: request handling for provider.",
+      "exports": [
+        "listProviders",
+        "getProvider",
+        "manageProviders",
+        "createProvider",
+        "updateProvider",
+        "deleteProvider",
+        "restoreProvider"
+      ],
+      "hasHeader": true
+    },
+    {
+      "file": "src/Controller/Training/purchase.js",
+      "purpose": "Controller: paid course purchase. Single items use the course or lesson endpoint. A mixed cart (several courses and/or lectures) uses `/purchase/quote` to price it and `/purchase/wallet` to pay. Every wallet debit and its purchase rows are written in the same Mongo transaction by `debit()` (wallet service), so money can never leave without access being granted.",
+      "exports": [
+        "buyWithWallet",
+        "quoteCart",
+        "buyCartWithWallet",
+        "buyLessonWithWallet"
+      ],
+      "hasHeader": true
     },
     {
       "file": "src/Controller/Tranginvideo/payment.js",
@@ -10764,6 +12449,44 @@
       "hasHeader": false
     },
     {
+      "file": "src/Modal/Training/Course.js",
+      "purpose": "Database model: Course.",
+      "exports": [
+        "CATEGORIES",
+        "FORMATS",
+        "default:mongoose.model"
+      ],
+      "hasHeader": true
+    },
+    {
+      "file": "src/Modal/Training/Engagement.js",
+      "purpose": "Database model: Engagement.",
+      "exports": [
+        "Like",
+        "Comment",
+        "Progress",
+        "View",
+        "Purchase"
+      ],
+      "hasHeader": true
+    },
+    {
+      "file": "src/Modal/Training/Lesson.js",
+      "purpose": "Database model: Lesson.",
+      "exports": [
+        "default:mongoose.model"
+      ],
+      "hasHeader": true
+    },
+    {
+      "file": "src/Modal/Training/Provider.js",
+      "purpose": "Database model: Provider.",
+      "exports": [
+        "default:mongoose.model"
+      ],
+      "hasHeader": true
+    },
+    {
       "file": "src/Modal/traininginstitute/training_institute.js",
       "purpose": "Mongoose model / schema.",
       "exports": [
@@ -10852,13 +12575,24 @@
         "Transaction",
         "LedgerEntry",
         "PaymentOrder",
+        "JobPostingPayment",
         "WebhookEvent",
         "Outbox",
         "NotificationLog",
         "AuditLog",
         "PaywallProduct",
         "Entitlement",
+        "TrainingLedgerEntry",
         "Plan"
+      ],
+      "hasHeader": false
+    },
+    {
+      "file": "src/models/JobPostingPayment.js",
+      "purpose": "Mongoose model / schema.",
+      "exports": [
+        "JobPostingPayment",
+        "default:JobPostingPayment"
       ],
       "hasHeader": false
     },
@@ -10903,6 +12637,15 @@
       "hasHeader": false
     },
     {
+      "file": "src/models/TrainingLedgerEntry.js",
+      "purpose": "Append-only ledger for training money events. Every purchase gets exactly one PURCHASE row and at most one REFUND row. Wallet debits also write the wallet's own Transaction + LedgerEntry, so the balance history and the business history stay separate but linked.",
+      "exports": [
+        "TrainingLedgerEntry",
+        "default:TrainingLedgerEntry"
+      ],
+      "hasHeader": true
+    },
+    {
       "file": "src/models/Transaction.js",
       "purpose": "Mongoose model / schema.",
       "exports": [
@@ -10940,12 +12683,25 @@
       "exports": [
         "getAllTransactions",
         "freezeUnfreezeWallet",
-        "reconcileWallet"
+        "reconcileWallet",
+        "getAllWallets",
+        "getWalletStats",
+        "getWalletById",
+        "getWalletTransactions",
+        "adjustWalletBalance"
       ],
       "hasHeader": false
     },
     {
       "file": "src/modules/admin/routes.js",
+      "purpose": "Feature module (routes/controller/service).",
+      "exports": [
+        "default:router"
+      ],
+      "hasHeader": false
+    },
+    {
+      "file": "src/modules/jobpost/admin/routes.js",
       "purpose": "Feature module (routes/controller/service).",
       "exports": [
         "default:router"
@@ -11461,6 +13217,14 @@
       "hasHeader": false
     },
     {
+      "file": "src/Route/Training/training.routes.js",
+      "purpose": "API routes: training.routes.",
+      "exports": [
+        "default:router"
+      ],
+      "hasHeader": true
+    },
+    {
       "file": "src/Route/Trangin/listingPlan.js",
       "purpose": "Express route definitions.",
       "exports": [
@@ -11640,6 +13404,21 @@
       "hasHeader": false
     },
     {
+      "file": "src/services/jobPostingQuota.service.js",
+      "purpose": "Service layer.",
+      "exports": [
+        "FREE_QUOTA_EXHAUSTED",
+        "startOfMonthUTC",
+        "quotaSnapshot",
+        "getSalonQuota",
+        "consumeFreePost",
+        "refundFreePost",
+        "setFreeLimit",
+        "resetFreeUsed"
+      ],
+      "hasHeader": false
+    },
+    {
       "file": "src/services/listingCreateService.js",
       "purpose": "Service layer.",
       "exports": [
@@ -11653,6 +13432,19 @@
         "findDuplicates",
         "generateUniqueSlug",
         "createListing"
+      ],
+      "hasHeader": false
+    },
+    {
+      "file": "src/services/listingOwnerService.js",
+      "purpose": "Service layer.",
+      "exports": [
+        "LISTING_CREATOR_DOMAINS",
+        "LISTING_OWNER_DOMAINS",
+        "ListingOwnerError",
+        "canCreateListing",
+        "normalizeListingPhone",
+        "resolveListingOwner"
       ],
       "hasHeader": false
     },
@@ -11708,8 +13500,32 @@
       "purpose": "Service layer.",
       "exports": [
         "resolvePrice",
+        "isExplicitFreePrice",
         "hasAccess",
-        "unlock"
+        "unlock",
+        "grantEntitlement"
+      ],
+      "hasHeader": false
+    },
+    {
+      "file": "src/services/profileAccess.service.js",
+      "purpose": "Service layer.",
+      "exports": [
+        "EMPLOYEE_PROFILE_CONTACT",
+        "SALON_PROFILE_CONTACT",
+        "LEGACY_APPLICATION_CONTACT",
+        "LOCKED_FIELDS",
+        "employeeProfileExists",
+        "salonProfileExists",
+        "getLegacyApplicationEntitlement",
+        "getEmployeeAccess",
+        "getSalonAccess",
+        "unlockEmployeeProfile",
+        "unlockSalonProfile",
+        "buildContactLock",
+        "shapeContact",
+        "unlockEndpointForEmployee",
+        "unlockEndpointForSalon"
       ],
       "hasHeader": false
     },
@@ -11900,6 +13716,104 @@
       "exports": [
         "sendOtpEmail",
         "sendCartAddedEmails"
+      ],
+      "hasHeader": true
+    },
+    {
+      "file": "src/Utils/training/access.js",
+      "purpose": "Utility helpers: access.",
+      "exports": [
+        "isAdmin",
+        "requireAdmin",
+        "canManageProvider",
+        "canManageCourse",
+        "live",
+        "isLive",
+        "providerVisible",
+        "hasPurchased",
+        "hasLessonPurchased",
+        "isFreeCourse",
+        "loadManagedCourse",
+        "loadWatchableLesson",
+        "loadPreviewLesson"
+      ],
+      "hasHeader": true
+    },
+    {
+      "file": "src/Utils/training/bunny.js",
+      "purpose": "Bunny Stream helpers: create a video, upload the file and read its status. Bunny API reference: https://docs.bunny.net/reference/video_createvideo Uploads are a direct binary PUT; encoding then happens asynchronously.",
+      "exports": [
+        "isBunnyConfigured",
+        "createBunnyVideo",
+        "getBunnyVideo",
+        "deleteBunnyVideo",
+        "uploadBunnyFile",
+        "waitForBunnyVideo",
+        "bunnyThumbnail"
+      ],
+      "hasHeader": true
+    },
+    {
+      "file": "src/Utils/training/cart.js",
+      "purpose": "Utility helpers: training cart. A cart is a list of purchase targets — whole courses, single lectures, or a mix of both. `resolveCart` prices it in a few batched queries and decides per item whether it is payable, already covered, or cannot be sold at all. The controller then debits the total once and grants every payable item inside the same Mongo transaction, so a mixed cart stays all-or-nothing.",
+      "exports": [
+        "MAX_CART_ITEMS",
+        "parseCartItems",
+        "resolveCart",
+        "cartIdempotencyKey"
+      ],
+      "hasHeader": true
+    },
+    {
+      "file": "src/Utils/training/errors.js",
+      "purpose": "Central error handling for everything that happens outside a controller. Unknown URL.",
+      "exports": [
+        "notFound",
+        "errorHandler"
+      ],
+      "hasHeader": true
+    },
+    {
+      "file": "src/Utils/training/http.js",
+      "purpose": "Utility helpers: http.",
+      "exports": [
+        "AppError",
+        "sendError",
+        "handle",
+        "toObjectId",
+        "assertId",
+        "paging",
+        "pageResult",
+        "searchRegex",
+        "pick",
+        "paginate",
+        "aggregatePage",
+        "joinOne"
+      ],
+      "hasHeader": true
+    },
+    {
+      "file": "src/Utils/training/purchase.js",
+      "purpose": "Utility helpers: purchase. `grantAccess` is the single place that creates or re-activates a purchase: either the whole course (`lessonId` empty) or one lecture. It accepts a Mongo session so a wallet debit and the purchase commit (or roll back) together.",
+      "exports": [
+        "grantAccess",
+        "refundPurchase"
+      ],
+      "hasHeader": true
+    },
+    {
+      "file": "src/Utils/training/video.js",
+      "purpose": "Utility helpers: video.",
+      "exports": [
+        "bunnyLibraryId",
+        "bunnyTokenKey",
+        "bunnyApiKey",
+        "bunnyCdnHost",
+        "youtubeId",
+        "bunnyVideoId",
+        "parseVideo",
+        "parseMeetLink",
+        "playerFor"
       ],
       "hasHeader": true
     },

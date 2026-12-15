@@ -7,11 +7,11 @@
 
 ## Documents
 
-- [Models Reference](./MODELS.md) — **70** model file(s)
-- [Routes Reference](./ROUTES.md) — **319** endpoint(s)
-- [Controllers Reference](./CONTROLLERS.md) — **81** controller/module file(s)
-- [Services & Modules](./SERVICES.md) — **45** service/module file(s)
-- [Source File Inventory](./FILES.md) — **274** file(s)
+- [Models Reference](./MODELS.md) — **76** model file(s)
+- [Routes Reference](./ROUTES.md) — **377** endpoint(s)
+- [Controllers Reference](./CONTROLLERS.md) — **88** controller/module file(s)
+- [Services & Modules](./SERVICES.md) — **49** service/module file(s)
+- [Source File Inventory](./FILES.md) — **298** file(s)
 - [Documentation Gaps](./DOCS_GAPS.md) — what still needs a human description
 - [api-endpoints.json](./api-endpoints.json) — machine-readable inventory
 

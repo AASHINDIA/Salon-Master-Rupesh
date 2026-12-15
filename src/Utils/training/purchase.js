@@ -73,6 +73,10 @@ const grant = async ({
     courseId,
     lessonId = null,
     paymentId,
+    // Optional per-target key for the "one payment, many purchases" case (a
+    // cart). Defaults to paymentId, so single purchases behave exactly as
+    // before. The real paymentId still goes to the ledger.
+    paymentRefKey = null,
     amount,
     expiresAt = null,
     session = null,
@@ -97,10 +101,11 @@ const grant = async ({
     const scope = lesson ? 'lesson' : 'course';
     const price = amount ?? (lesson ? lesson.price : course.price);
     const where = target(userId, courseId, lesson?._id || null);
+    const paymentRef = String(paymentRefKey || paymentId || '');
+    if (paymentId) paymentId = String(paymentId);
 
-    if (paymentId) {
-        paymentId = String(paymentId);
-        const usedQuery = Purchase.findOne({ paymentIds: paymentId });
+    if (paymentRef) {
+        const usedQuery = Purchase.findOne({ paymentIds: paymentRef });
         if (session) usedQuery.session(session);
         const used = await usedQuery;
         if (used) {
@@ -122,7 +127,7 @@ const grant = async ({
                 scope,
                 lesson: lesson?._id || null,
             },
-            ...(paymentId && { $addToSet: { paymentIds: paymentId } }),
+            ...(paymentRef && { $addToSet: { paymentIds: paymentRef } }),
         },
         { upsert: true, session: session || undefined },
     );
@@ -142,7 +147,7 @@ const grant = async ({
     await writeLedger(session, {
         // One row per money event: a re-buy after a refund (new payment id)
         // gets its own row, while webhook/retry replays stay deduped.
-        key: `PURCHASE:${purchase._id}:${paymentId || 'ADMIN'}`,
+        key: `PURCHASE:${purchase._id}:${paymentRef || 'ADMIN'}`,
         entryType: 'PURCHASE',
         source,
         purchase,

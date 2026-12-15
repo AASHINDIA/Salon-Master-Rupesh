@@ -246,11 +246,11 @@ Proprietary - Salon Master Wallet System
 
 Auto-generated from the source tree. Re-run `npm run docs:sync` after changes.
 
-- [Models Reference](generated/MODELS.md) — 70 model file(s)
-- [Routes Reference](generated/ROUTES.md) — 319 endpoint(s)
-- [Controllers Reference](generated/CONTROLLERS.md) — 81 controller/module file(s)
-- [Services & Modules](generated/SERVICES.md) — 45 service/module file(s)
-- [Source File Inventory](generated/FILES.md) — 274 file(s)
+- [Models Reference](generated/MODELS.md) — 76 model file(s)
+- [Routes Reference](generated/ROUTES.md) — 377 endpoint(s)
+- [Controllers Reference](generated/CONTROLLERS.md) — 88 controller/module file(s)
+- [Services & Modules](generated/SERVICES.md) — 49 service/module file(s)
+- [Source File Inventory](generated/FILES.md) — 298 file(s)
 - [Documentation Gaps](generated/DOCS_GAPS.md)
 - [api-endpoints.json](generated/api-endpoints.json)
 

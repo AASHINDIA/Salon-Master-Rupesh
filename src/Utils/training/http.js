@@ -1,18 +1,26 @@
 // Utility helpers: http.
 import mongoose from 'mongoose';
 
-// Error with HTTP status.
+// Error with HTTP status. `details` is optional extra context for the client
+// (for example the cart items that could not be bought).
 export class AppError extends Error {
-    constructor(status, message, code) {
+    constructor(status, message, code, details) {
         super(message);
         this.status = status;
         this.code = code;
+        if (details !== undefined) this.details = details;
     }
 }
 
 // Turns any error into a safe response. Used in every catch block.
 export const sendError = (res, e) => {
-    if (e instanceof AppError) return res.status(e.status).json({ message: e.message, code: e.code });
+    if (e instanceof AppError) {
+        return res.status(e.status).json({
+            message: e.message,
+            code: e.code,
+            ...(e.details !== undefined && { details: e.details }),
+        });
+    }
     if (e.name === 'ValidationError' || e.name === 'CastError') return res.status(400).json({ message: e.message });
     if (e.code === 11000) return res.status(409).json({ message: 'Already exists' });
     console.error(e);

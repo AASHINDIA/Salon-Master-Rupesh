@@ -95,6 +95,10 @@ router.get('/me/purchases', protect, lessons.myPurchases);
 router.post('/courses/:id/purchase/wallet', protect, writeLimit, purchases.buyWithWallet);
 // Buy one lecture without buying the whole course.
 router.post('/lessons/:id/purchase/wallet', protect, writeLimit, purchases.buyLessonWithWallet);
+// Price a mixed cart of courses and lectures. Moves no money.
+router.post('/purchase/quote', protect, purchases.quoteCart);
+// Buy every payable item in a mixed cart with one atomic wallet debit.
+router.post('/purchase/wallet', protect, writeLimit, purchases.buyCartWithWallet);
 
 // ---- management (each controller checks ownership) ----
 router.get('/manage/providers', protect, providers.manageProviders);
