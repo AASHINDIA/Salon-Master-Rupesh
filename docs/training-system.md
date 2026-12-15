@@ -42,6 +42,11 @@ Logged in:
 - `PUT /api/v1/training/comments/:id/pin`
 - `GET /api/v1/training/me/continue-watching`
 - `GET /api/v1/training/me/purchases`
+- `POST /api/v1/training/courses/:id/purchase/wallet` — buy one course
+- `POST /api/v1/training/lessons/:id/purchase/wallet` — buy one lecture
+- `POST /api/v1/training/purchase/quote` and `POST /api/v1/training/purchase/wallet` —
+  buy a mixed cart of courses and lectures; full request/response reference in
+  [training-cart-purchase-api.md](./training-cart-purchase-api.md)
 
 Management (owner or super admin):
 
