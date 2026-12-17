@@ -23,6 +23,12 @@ export const grantAccess = async (input) => {
         return await grant(input);
     } catch (e) {
         if (e.code !== 11000) throw e;
+        // Retrying inside an active Mongo transaction is unsafe: a duplicate
+        // key error aborts the transaction on the server, so the retry would
+        // fail with NoSuchTransaction. Let the outer `withTransaction` restart
+        // the whole unit of work instead. Non-transactional callers (admin
+        // screens) can retry the read/write safely.
+        if (input?.session) throw e;
         // Two copies of one webhook arrived together; the second read returns
         // the row created by the winner.
         return grant(input);
@@ -62,7 +68,10 @@ const writeLedger = async (session, {
         );
     } catch (e) {
         // Duplicate key = another request already wrote this exact ledger row.
-        if (e.code !== 11000) throw e;
+        // Inside a transaction the error may have aborted the transaction on
+        // the server, so never swallow it there — let the wrapper retry the
+        // whole transaction cleanly.
+        if (e.code !== 11000 || session) throw e;
     }
 };
 

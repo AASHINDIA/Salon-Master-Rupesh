@@ -70,7 +70,8 @@ export const withTransaction = async (work, options = {}) => {
   const { deadlineMs = DEFAULT_DEADLINE_MS, ...txnOptions } = options;
   const transactionOptions = { ...DEFAULT_TRANSACTION_OPTIONS, ...txnOptions };
   const budgetMs = Math.max(1000, Number(deadlineMs) || DEFAULT_DEADLINE_MS);
-  const deadline = Date.now() + budgetMs;
+  const startedAt = Date.now();
+  const deadline = startedAt + budgetMs;
 
   const session = await mongoose.startSession();
   let attempt = 0;
@@ -104,11 +105,38 @@ export const withTransaction = async (work, options = {}) => {
 
         if (!isRetryableTransactionError(error)) throw error;
 
+        const elapsedMs = Date.now() - startedAt;
+        if (attempt <= 3 || attempt % 10 === 0) {
+          logger.warn(
+            {
+              attempt,
+              elapsedMs,
+              code: error?.code,
+              codeName: error?.codeName,
+              errorLabels: error?.errorLabels,
+              message: error?.message,
+            },
+            'Retrying MongoDB transaction after transient error'
+          );
+        }
+
         if (Date.now() >= deadline) {
+          logger.error(
+            {
+              attempts: attempt,
+              elapsedMs,
+              code: error?.code,
+              codeName: error?.codeName,
+              errorLabels: error?.errorLabels,
+              message: error?.message,
+            },
+            'MongoDB transaction timed out'
+          );
           const timeoutError = new Error('Transaction timed out while waiting for the database. Please try again.');
           timeoutError.name = 'TransactionTimeoutError';
           timeoutError.status = 503;
           timeoutError.code = 'TRANSACTION_TIMEOUT';
+          timeoutError.attempts = attempt;
           timeoutError.cause = error;
           throw timeoutError;
         }

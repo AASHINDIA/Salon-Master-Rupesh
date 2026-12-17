@@ -928,14 +928,18 @@ export const settleTrainingPayment = async ({
         } catch (error) {
             if (!isDuplicateKeyError(error)) throw error;
             duplicateError = error;
-            const fresh = await TrainingPaymentOrder.findOne({ razorpayOrderId });
-            if (fresh?.status === 'PAID') {
-                return { response: await buildSettledResponse(fresh, true) };
+            // A competing settle (webhook or a second verify call) won a unique
+            // key inside the transaction. Wait briefly for it to commit; if it
+            // marked the order PAID this request is a safe replay. Otherwise
+            // retry the transaction so it sees the new rows and handles the
+            // conflict normally.
+            for (let wait = 0; wait < 10; wait += 1) {
+                const fresh = await TrainingPaymentOrder.findOne({ razorpayOrderId });
+                if (fresh?.status === 'PAID') {
+                    return { response: await buildSettledResponse(fresh, true) };
+                }
+                await new Promise((resolve) => setTimeout(resolve, 30 * (wait + 1)));
             }
-            // A competing purchase/refund won a unique key. Give it a moment
-            // to commit, then retry: the next attempt sees the new Purchase
-            // row and takes the normal conflict path (release hold + refund).
-            await new Promise((resolve) => setTimeout(resolve, 15 * (attempt + 1)));
         }
     }
 

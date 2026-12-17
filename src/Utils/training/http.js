@@ -21,6 +21,16 @@ export const sendError = (res, e) => {
             ...(e.details !== undefined && { details: e.details }),
         });
     }
+    // Errors from shared services (e.g. TransactionTimeoutError with
+    // status: 503, code: 'TRANSACTION_TIMEOUT') carry an explicit HTTP status.
+    const explicitStatus = Number.isInteger(e?.status) ? e.status : e?.statusCode;
+    if (Number.isInteger(explicitStatus) && explicitStatus >= 400 && explicitStatus <= 599
+        && typeof e?.code === 'string') {
+        return res.status(explicitStatus).json({
+            message: e.message || 'Request failed',
+            code: e.code,
+        });
+    }
     if (e.name === 'ValidationError' || e.name === 'CastError') return res.status(400).json({ message: e.message });
     if (e.code === 11000) return res.status(409).json({ message: 'Already exists' });
     console.error(e);

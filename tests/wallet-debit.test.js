@@ -195,6 +195,34 @@ describe('debit() service', () => {
   });
 });
 
+describe('training sendError', () => {
+  test('maps explicit 503 transaction timeout errors instead of a generic 500', async () => {
+    const { sendError } = await import('../src/Utils/training/http.js');
+    const error = Object.assign(
+      new Error('Transaction timed out while waiting for the database. Please try again.'),
+      {
+        name: 'TransactionTimeoutError',
+        status: 503,
+        code: 'TRANSACTION_TIMEOUT',
+      },
+    );
+    const res = {
+      statusCode: null,
+      body: null,
+      status(code) { this.statusCode = code; return this; },
+      json(body) { this.body = body; return this; },
+    };
+
+    sendError(res, error);
+
+    expect(res.statusCode).toBe(503);
+    expect(res.body).toEqual({
+      message: 'Transaction timed out while waiting for the database. Please try again.',
+      code: 'TRANSACTION_TIMEOUT',
+    });
+  });
+});
+
 describe('withTransaction deadline', () => {
   test('retries transient transaction conflicts and then succeeds', async () => {
     const { withTransaction } = await import('../src/core/transaction.js');
