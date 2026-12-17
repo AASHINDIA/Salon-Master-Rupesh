@@ -194,3 +194,32 @@ describe('debit() service', () => {
     created.wallets.push(wallet);
   });
 });
+
+describe('withTransaction deadline', () => {
+  test('retries transient transaction conflicts and then succeeds', async () => {
+    const { withTransaction } = await import('../src/core/transaction.js');
+    let attempts = 0;
+    const result = await withTransaction(async () => {
+      attempts += 1;
+      if (attempts < 3) {
+        throw Object.assign(new Error('write conflict'), { code: 112 });
+      }
+      return 'ok';
+    }, { deadlineMs: 2000 });
+
+    expect(result).toBe('ok');
+    expect(attempts).toBe(3);
+  });
+
+  test('fails fast with 503 TRANSACTION_TIMEOUT instead of retrying for 120s', async () => {
+    const { withTransaction } = await import('../src/core/transaction.js');
+    const startedAt = Date.now();
+    await expect(withTransaction(async () => {
+      throw Object.assign(new Error('write conflict'), { code: 112 });
+    }, { deadlineMs: 1000 })).rejects.toMatchObject({
+      status: 503,
+      code: 'TRANSACTION_TIMEOUT',
+    });
+    expect(Date.now() - startedAt).toBeLessThan(3000);
+  });
+});

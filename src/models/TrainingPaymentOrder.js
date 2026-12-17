@@ -73,6 +73,16 @@ const TrainingPaymentOrderSchema = new Schema({
 // Sparse unique indexes so many pending docs without these fields never collide.
 TrainingPaymentOrderSchema.index({ razorpayOrderId: 1 }, { unique: true, sparse: true });
 TrainingPaymentOrderSchema.index({ razorpayPaymentId: 1 }, { unique: true, sparse: true });
+// Partial unique index: only orders that actually carry a client retry key are
+// indexed, so orders without a key (or after clientKey is unset on expiry)
+// never collide on (user, null).
+TrainingPaymentOrderSchema.index(
+    { user: 1, clientKey: 1 },
+    {
+        unique: true,
+        partialFilterExpression: { clientKey: { $type: 'string' } },
+    },
+);
 TrainingPaymentOrderSchema.index({ status: 1, expiresAt: 1 });
 TrainingPaymentOrderSchema.index({ user: 1, createdAt: -1 });
 

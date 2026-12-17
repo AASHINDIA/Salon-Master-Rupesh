@@ -28,6 +28,24 @@ const DEFAULT_TRANSACTION_OPTIONS = {
   maxCommitTimeMS: 10000,
 };
 
+// Bounded retry budget for transient transaction conflicts. The driver's
+// callback API retries for up to 120s, which is longer than mobile clients
+// wait (typically 30s). Fail fast with a retryable error instead.
+const DEFAULT_DEADLINE_MS = 15000;
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const hasErrorLabel = (error, label) => (
+  typeof error?.hasErrorLabel === 'function'
+    ? error.hasErrorLabel(label)
+    : error?.codeName === label
+      || (Array.isArray(error?.errorLabels) && error.errorLabels.includes(label))
+);
+const isRetryableTransactionError = (error) => (
+  hasErrorLabel(error, 'TransientTransactionError')
+  || hasErrorLabel(error, 'UnknownTransactionCommitResult')
+  || error?.code === 112 // WriteConflict
+  || error?.code === 251 // NoSuchTransaction
+);
+
 /**
  * Run a callback inside a MongoDB multi-document transaction using the
  * callback API (`session.withTransaction`).
@@ -49,29 +67,56 @@ const DEFAULT_TRANSACTION_OPTIONS = {
 export const withTransaction = async (work, options = {}) => {
   if (transactionsUnavailable) return work(undefined);
 
+  const { deadlineMs = DEFAULT_DEADLINE_MS, ...txnOptions } = options;
+  const transactionOptions = { ...DEFAULT_TRANSACTION_OPTIONS, ...txnOptions };
+  const budgetMs = Math.max(1000, Number(deadlineMs) || DEFAULT_DEADLINE_MS);
+  const deadline = Date.now() + budgetMs;
+
   const session = await mongoose.startSession();
+  let attempt = 0;
   try {
-    let result;
-    await session.withTransaction(
-      async () => {
-        result = await work(session);
-      },
-      { ...DEFAULT_TRANSACTION_OPTIONS, ...options }
-    );
-    return result;
-  } catch (error) {
-    // Local Docker Mongo is often a standalone server. Transactions require a
-    // replica set, so fall back to a best-effort non-transactional execution
-    // instead of breaking every wallet write. Production MUST use a replica
-    // set (Atlas, or mongod --replSet) to keep the ACID guarantees.
-    if (isTransactionsUnsupported(error)) {
-      transactionsUnavailable = true;
-      logger.warn(
-        'MongoDB transactions are unavailable (standalone deployment). Running wallet work without a transaction. Use a replica set in production.'
-      );
-      return work(undefined);
+    for (;;) {
+      attempt += 1;
+      try {
+        session.startTransaction(transactionOptions);
+        const result = await work(session);
+        await session.commitTransaction();
+        return result;
+      } catch (error) {
+        try {
+          if (session.inTransaction()) await session.abortTransaction();
+        } catch {
+          // Best-effort abort; the server will expire the transaction anyway.
+        }
+
+        // Local Docker Mongo is often a standalone server. Transactions require
+        // a replica set, so fall back to a best-effort non-transactional
+        // execution instead of breaking every wallet write. Production MUST use
+        // a replica set (Atlas, or mongod --replSet) to keep the ACID
+        // guarantees.
+        if (isTransactionsUnsupported(error)) {
+          transactionsUnavailable = true;
+          logger.warn(
+            'MongoDB transactions are unavailable (standalone deployment). Running wallet work without a transaction. Use a replica set in production.'
+          );
+          return work(undefined);
+        }
+
+        if (!isRetryableTransactionError(error)) throw error;
+
+        if (Date.now() >= deadline) {
+          const timeoutError = new Error('Transaction timed out while waiting for the database. Please try again.');
+          timeoutError.name = 'TransactionTimeoutError';
+          timeoutError.status = 503;
+          timeoutError.code = 'TRANSACTION_TIMEOUT';
+          timeoutError.cause = error;
+          throw timeoutError;
+        }
+
+        // Small jittered backoff before the next attempt.
+        await sleep(Math.min(150, 10 * attempt) + Math.floor(Math.random() * 25));
+      }
     }
-    throw error;
   } finally {
     await session.endSession();
   }
@@ -91,8 +136,6 @@ export const isTransientTransactionError = (error) =>
   typeof error?.hasErrorLabel === 'function'
     ? error.hasErrorLabel('TransientTransactionError')
     : error?.codeName === 'TransientTransactionError';
-
-const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /**
  * After a duplicate-key race the winning transaction may not be committed

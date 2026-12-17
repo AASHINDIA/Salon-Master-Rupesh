@@ -18,6 +18,7 @@
     "docs:watch": "node --watch scripts/generate-docs.js",
     "docs:fix-headers": "node scripts/generate-docs.js --fix-headers",
     "migrate:wallet-indexes": "node scripts/migrate-wallet-indexes.js",
+    "migrate:training-order-clientkey-index": "node scripts/migrate-training-order-clientkey-index.js",
     "migrate:job-posting-payments": "node scripts/backfill-job-posting-payments.js",
     "migrate:listing-owners": "node scripts/backfillListingOwners.js",
     "migrate:training-videos": "node scripts/migrateTrainingVideos.js",

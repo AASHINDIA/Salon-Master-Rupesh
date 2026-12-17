@@ -210,6 +210,11 @@ const userSummary = (user) =>
 const mapError = (error) => {
    if (error instanceof AppError) return error;
    if (isDuplicateKeyError(error)) return new AppError(409, 'Duplicate transaction');
+   if (error?.code === 'TRANSACTION_TIMEOUT' || error?.status === 503) {
+     return new AppError(503, error.message || 'Transaction timed out. Please try again.', {
+       code: 'TRANSACTION_TIMEOUT',
+     });
+   }
 
    const message = error?.message || 'Internal Server Error';
    if (/Insufficient funds/i.test(message)) return new AppError(422, message);

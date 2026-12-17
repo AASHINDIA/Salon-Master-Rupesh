@@ -1444,4 +1444,36 @@ describe('Training hybrid (wallet + Razorpay) purchases', () => {
       walletId: wallet._id, type: 'REFUND',
     })).toBe(2);
   }, 40000);
+
+  test('orders without a clientKey never collide, and unsetting the key is safe', async () => {
+    const { user } = identities.stale;
+    const makeOrder = (extra = {}) => TrainingPaymentOrder.create({
+      user: user._id,
+      fingerprint: 'clientkey-index-test',
+      items: [],
+      totalPaise: 14999,
+      walletPaise: 0,
+      gatewayPaise: 14999,
+      mode: 'RAZORPAY',
+      status: 'CREATED',
+      expiresAt: new Date(Date.now() + 60 * 1000),
+      ...extra,
+    });
+
+    const keylessA = await makeOrder();
+    const keylessB = await makeOrder();
+    expect(keylessA._id).not.toEqual(keylessB._id);
+
+    const keyedA = await makeOrder({ clientKey: 'client-key-a' });
+    const keyedB = await makeOrder({ clientKey: 'client-key-b' });
+    await expect(makeOrder({ clientKey: 'client-key-a' })).rejects.toMatchObject({ code: 11000 });
+
+    // Clearing the key on expiry must not collide with the other keyless rows.
+    await TrainingPaymentOrder.collection.updateOne(
+      { _id: keyedA._id },
+      { $unset: { clientKey: 1 } },
+    );
+    expect((await TrainingPaymentOrder.findById(keyedA._id).lean()).clientKey).toBeUndefined();
+    expect((await TrainingPaymentOrder.findById(keyedB._id).lean()).clientKey).toBe('client-key-b');
+  });
 });

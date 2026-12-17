@@ -29,6 +29,17 @@ import {
     handleTrainingWebhook,
 } from '../../services/trainingPayments.js';
 import { trainingGateway } from '../../services/trainingGateway.js';
+import { logger } from '../../core/logger.js';
+
+const WALLET_DEBIT_DEADLINE_MS = 20000;
+
+const withDeadline = (promise, ms, message, code) => {
+    let timer;
+    const timeout = new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new AppError(503, message, code)), ms);
+    });
+    return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+};
 
 const isHttpStatus = (code) => Number.isInteger(code) && code >= 400 && code <= 599;
 
@@ -45,7 +56,9 @@ const walletFailure = (error) => {
     const status = Number.isInteger(error?.status)
         ? error.status
         : (isHttpStatus(error?.code) ? error.code : 500);
-    const code = typeof error?.data?.code === 'string' ? error.data.code : 'WALLET_PAYMENT_FAILED';
+    const code = typeof error?.data?.code === 'string'
+        ? error.data.code
+        : (typeof error?.code === 'string' ? error.code : 'WALLET_PAYMENT_FAILED');
     return new AppError(status, message, code);
 };
 
@@ -290,9 +303,14 @@ export const trainingRazorpayWebhook = handleTrainingWebhook;
 // all-or-nothing. Free or not-sold items reject the whole cart; already owned
 // and course-covered items are simply not charged.
 export const buyCartWithWallet = async (req, res) => {
+    const startedAt = Date.now();
     try {
         const userId = req.user._id;
         const cart = await resolveCart(userId, parseCartItems(req.body));
+        logger.info(
+            { userId: String(userId), step: 'resolveCart', ms: Date.now() - startedAt, totalPaise: cart.totalPaise },
+            'Wallet cart purchase: cart resolved',
+        );
 
         if (cart.invalid.length) {
             throw new AppError(
@@ -345,7 +363,12 @@ export const buyCartWithWallet = async (req, res) => {
 
         let result;
         try {
-            result = await debit(userId, totalPaise, {
+            logger.info(
+                { userId: String(userId), step: 'debit:start', totalPaise, items: cart.plan.length, ms: Date.now() - startedAt },
+                'Wallet cart purchase: starting debit',
+            );
+            const debitStartedAt = Date.now();
+            result = await withDeadline(debit(userId, totalPaise, {
                 type: 'DEBIT',
                 referenceType: 'TRAINING_CART',
                 referenceId: cartId,
@@ -402,8 +425,16 @@ export const buyCartWithWallet = async (req, res) => {
                         });
                     }
                 },
-            });
+            }), WALLET_DEBIT_DEADLINE_MS, 'Wallet payment is taking too long. Please try again.', 'PAYMENT_TIMEOUT');
+            logger.info(
+                { userId: String(userId), step: 'debit:done', ms: Date.now() - debitStartedAt, totalMs: Date.now() - startedAt },
+                'Wallet cart purchase: debit completed',
+            );
         } catch (error) {
+            logger.error(
+                { err: error, userId: String(userId), step: 'debit:failed', ms: Date.now() - startedAt },
+                'Wallet cart purchase: debit failed',
+            );
             throw walletFailure(error);
         }
 
