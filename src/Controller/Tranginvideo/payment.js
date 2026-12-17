@@ -3,17 +3,10 @@ import User from "../../Modal/Users/User.js";
 import TrainingVideo from "../../Modal/SuperAdmin/TraningVideos.js";
 import TrainingPurchase from "../../Modal/SuperAdmin/BuyTraning.js";
 import mongoose from "mongoose";
-import Razorpay from "razorpay";
 import crypto from "crypto";
-import dotenv from "dotenv";
+import { config } from "../../Config/index.js";
+import { razorpay } from "../../Config/razorpay.js";
 import { unlock, hasAccess, resolvePrice } from "../../services/paywallService.js";
-
-dotenv.config();
-
-const razorpay = new Razorpay({
-    key_id: process.env.RAZORPAY_API_KEY,
-    key_secret: process.env.RAZORPAY_API_SECRET,
-});
 
 
 export const createTrainingOrder = async (req, res) => {
@@ -123,7 +116,7 @@ export const createTrainingOrder = async (req, res) => {
             orderId: order.id,
             amount: order.amount,
             currency: order.currency,
-            key: process.env.RAZORPAY_API_KEY
+            key: config.razorpay.keyId
         });
 
     } catch (error) {
@@ -150,7 +143,7 @@ export const verifyTrainingPayment = async (req, res) => {
 
         const body = razorpay_order_id + "|" + razorpay_payment_id;
         const expectedSignature = crypto
-            .createHmac("sha256", process.env.RAZORPAY_API_SECRET)
+            .createHmac("sha256", config.razorpay.keySecret)
             .update(body)
             .digest("hex");
 
@@ -192,7 +185,7 @@ export const verifyTrainingPayment = async (req, res) => {
 
 
 export const razorpayWebhook = async (req, res) => {
-    const secret = process.env.RAZORPAY_WEBHOOK_SECRET;
+    const secret = config.razorpay.webhookSecret;
 
     const signature = req.headers["x-razorpay-signature"];
 

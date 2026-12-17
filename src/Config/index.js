@@ -23,9 +23,8 @@ export const config = {
    
   },
   razorpay: {
-    // Accept both naming conventions used across the codebase/env files.
-    keyId: process.env.RAZORPAY_KEY_ID || process.env.RAZORPAY_API_KEY,
-    keySecret: process.env.RAZORPAY_KEY_SECRET || process.env.RAZORPAY_API_SECRET,
+    keyId: process.env.RAZORPAY_KEY_ID,
+    keySecret: process.env.RAZORPAY_KEY_SECRET,
     webhookSecret: process.env.RAZORPAY_WEBHOOK_SECRET,
   },
   wallet: {

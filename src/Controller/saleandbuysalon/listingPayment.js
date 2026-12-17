@@ -1,17 +1,13 @@
 import mongoose from "mongoose";
 import crypto from "crypto";
-import Razorpay from "razorpay";
+import { config } from "../../Config/index.js";
+import { razorpay } from "../../Config/razorpay.js";
 import SellerListing from "../../Modal/sales/SellerListing.js";
 import CommonSeller from "../../Modal/sales/commonseller.js";
 import ListingPlan from "../../Modal/sales/ListingPlan.js";
 import SellerListingPayment from "../../Modal/sales/SellerListingPayment.js";
 import { uploadToCloudinary } from "../../Utils/imageUpload.js";
 import { sendListingPaymentSuccessEmails, sendListingPaymentFailedEmail } from "../../Utils/services/sendListingEmails.js";
-
-const razorpay = new Razorpay({
-    key_id: process.env.RAZORPAY_API_KEY,
-    key_secret: process.env.RAZORPAY_API_SECRET,
-});
 
 const generateInvoiceNo = async () => {
     const now = new Date();
@@ -163,7 +159,7 @@ export const createListingOrder = async (req, res) => {
             orderId: order.id,
             amount: order.amount,
             currency: order.currency,
-            key: process.env.RAZORPAY_API_KEY,
+            key: config.razorpay.keyId,
         });
     } catch (error) {
         console.error("Create listing order error:", error);
@@ -189,7 +185,7 @@ export const verifyListingPayment = async (req, res) => {
 
         const body = razorpay_order_id + "|" + razorpay_payment_id;
         const expectedSignature = crypto
-            .createHmac("sha256", process.env.RAZORPAY_API_SECRET)
+            .createHmac("sha256", config.razorpay.keySecret)
             .update(body)
             .digest("hex");
 
@@ -228,7 +224,7 @@ export const verifyListingPayment = async (req, res) => {
 
 export const razorpayWebhook = async (req, res) => {
     try {
-        const secret = process.env.RAZORPAY_WEBHOOK_SECRET;
+        const secret = config.razorpay.webhookSecret;
         const signature = req.headers["x-razorpay-signature"];
 
         const body = Buffer.isBuffer(req.body) ? JSON.parse(req.body.toString()) : req.body;
@@ -383,7 +379,7 @@ export const updateSellerListing = async (req, res) => {
             orderId: order.id,
             amount: order.amount,
             currency: order.currency,
-            key: process.env.RAZORPAY_API_KEY,
+            key: config.razorpay.keyId,
         });
     } catch (error) {
         console.error("Update seller listing error:", error);

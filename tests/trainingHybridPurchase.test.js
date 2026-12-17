@@ -493,6 +493,7 @@ describe('Training hybrid (wallet + Razorpay) purchases', () => {
       currency: 'INR',
     });
     expect(gatewayCalls.createOrder[0].amount).not.toBe(40000);
+    expect(gatewayCalls.createOrder[0]).not.toHaveProperty('expires_at');
 
     const heldWallet = await Wallet.findById(wallet._id).lean();
     expect(heldWallet.balance).toBe(0);

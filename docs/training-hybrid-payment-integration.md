@@ -63,15 +63,12 @@ Existing single-item wallet endpoints remain unchanged.
 Add to the server `.env` (values here are placeholders — never commit real keys):
 
 ```env
-RAZORPAY_API_KEY=rzp_live_xxxxxxxxxxxxxxxx
-RAZORPAY_API_SECRET=xxxxxxxxxxxxxxxxxxxxxxxx
+RAZORPAY_KEY_ID=rzp_test_xxxxxxxxxxxxxxxx
+RAZORPAY_KEY_SECRET=xxxxxxxxxxxxxxxxxxxxxxxx
 RAZORPAY_WEBHOOK_SECRET=xxxxxxxxxxxxxxxxxxxxxxxx
 ```
 
-`RAZORPAY_KEY_ID` / `RAZORPAY_KEY_SECRET` are also accepted as aliases by
-`src/Config/index.js`.
-
-- Checkout/order/payment/refund calls use `RAZORPAY_API_KEY` + `RAZORPAY_API_SECRET`.
+- Checkout/order/payment/refund calls use `RAZORPAY_KEY_ID` + `RAZORPAY_KEY_SECRET`.
 - Webhook signature verification uses `RAZORPAY_WEBHOOK_SECRET`.
 - If the keys are missing:
   - wallet-only purchases still work;
@@ -774,7 +771,7 @@ try {
     `currency = order.currency`, `key = order.key`,
   - on SDK success, send `razorpay_order_id`, `razorpay_payment_id`, `razorpay_signature`
     to `POST /purchase/order/:id/verify`.
-- Never put `RAZORPAY_API_SECRET` or `RAZORPAY_WEBHOOK_SECRET` in the app.
+- Never put `RAZORPAY_KEY_SECRET` or `RAZORPAY_WEBHOOK_SECRET` in the app.
 - If checkout is dismissed without payment, call cancel endpoint to release the hold.
 - If app is backgrounded/killed after payment, on resume call
   `GET /purchase/order/:id` (store `order.id` locally until settled) or fetch

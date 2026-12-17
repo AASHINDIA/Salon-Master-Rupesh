@@ -37,6 +37,8 @@ const RESERVED_STALE_MS = 2 * 60 * 1000;
 const EXPIRY_GRACE_MS = 5 * 60 * 1000;
 const REFUND_RETRY_MS = 60 * 1000;
 const IDEMPOTENCY_KEY_PATTERN = /^[A-Za-z0-9:_.-]{8,128}$/;
+// Razorpay rejects orders below the currency minimum (INR 1.00 = 100 paise).
+const MIN_GATEWAY_PAISE = 100;
 
 const toPlain = (doc) => (typeof doc?.toObject === 'function' ? doc.toObject() : doc);
 
@@ -478,6 +480,15 @@ export const createTrainingPurchaseOrder = async ({ userId, items, body = {} }) 
                 walletBalancePaise: Number(wallet.balance || 0),
             });
 
+            if (split.gatewayPaise > 0 && split.gatewayPaise < MIN_GATEWAY_PAISE) {
+                throw new AppError(
+                    400,
+                    'The remaining amount for online payment must be at least ₹1. Please add wallet balance or change your cart.',
+                    'GATEWAY_AMOUNT_TOO_SMALL',
+                    { gatewayPaise: split.gatewayPaise, minGatewayPaise: MIN_GATEWAY_PAISE },
+                );
+            }
+
             if (split.mode === 'WALLET') {
                 const allocated = allocateItems(
                     cart.plan.map((row) => ({
@@ -674,7 +685,6 @@ export const createTrainingPurchaseOrder = async ({ userId, items, body = {} }) 
                 trainingOrderId: String(order._id),
                 userId: String(userId),
             },
-            expires_at: Math.floor(new Date(order.expiresAt).getTime() / 1000),
         });
         if (!gatewayOrder?.id) throw new Error('Razorpay did not return an order id');
 
@@ -704,7 +714,18 @@ export const createTrainingPurchaseOrder = async ({ userId, items, body = {} }) 
             skipped: prepared.cart.skipped,
         };
     } catch (error) {
-        logger.error({ err: error, orderId: String(order._id) }, 'Could not create Razorpay training order');
+        logger.error(
+            {
+                err: error,
+                orderId: String(order._id),
+                razorpayStatus: error?.statusCode,
+                razorpayCode: error?.error?.code,
+                razorpayReason: error?.error?.reason,
+                razorpayDescription: error?.error?.description,
+                razorpayField: error?.error?.field,
+            },
+            'Could not create Razorpay training order',
+        );
         await failReservedOrder(order._id, error?.message || 'RAZORPAY_ORDER_FAILED').catch(() => {});
         throw new AppError(
             502,

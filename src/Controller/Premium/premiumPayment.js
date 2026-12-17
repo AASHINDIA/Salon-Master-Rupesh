@@ -1,8 +1,8 @@
-import dotenv from "dotenv";
 import crypto from "crypto";
-import Razorpay from "razorpay";
 import mongoose from "mongoose";
 
+import { config } from "../../Config/index.js";
+import { razorpay as sharedRazorpay } from "../../Config/razorpay.js";
 import Plan from "../../Modal/Wallet/Plan.js";
 import PremiumOrder from "../../Modal/Premium/PremiumOrder.js";
 import Subscription from "../../Modal/Subscriptions/subscriptions.js";
@@ -12,17 +12,12 @@ import {
     getPremiumStatus,
 } from "../../Utils/premium.js";
 
-dotenv.config();
-
 const getRazorpay = () => {
-    if (!process.env.RAZORPAY_API_KEY || !process.env.RAZORPAY_API_SECRET) {
+    if (!config.razorpay.keyId || !config.razorpay.keySecret) {
         return null;
     }
 
-    return new Razorpay({
-        key_id: process.env.RAZORPAY_API_KEY,
-        key_secret: process.env.RAZORPAY_API_SECRET,
-    });
+    return sharedRazorpay;
 };
 
 const calculatePrice = (plan) =>
@@ -107,7 +102,7 @@ export const createPremiumOrder = async (req, res) => {
                     orderId: existing.orderId,
                     amount: Math.round(existing.amount * 100),
                     currency: existing.currency,
-                    key: process.env.RAZORPAY_API_KEY,
+                    key: config.razorpay.keyId,
                     plan: existing.planSnapshot,
                 });
             }
@@ -168,7 +163,7 @@ export const createPremiumOrder = async (req, res) => {
                         orderId: existing.orderId,
                         amount: Math.round(existing.amount * 100),
                         currency: existing.currency,
-                        key: process.env.RAZORPAY_API_KEY,
+                        key: config.razorpay.keyId,
                         plan: existing.planSnapshot,
                     });
                 }
@@ -182,7 +177,7 @@ export const createPremiumOrder = async (req, res) => {
             orderId: order.id,
             amount: order.amount,
             currency: order.currency,
-            key: process.env.RAZORPAY_API_KEY,
+            key: config.razorpay.keyId,
             plan: snapshot,
         });
     } catch (error) {
@@ -206,7 +201,7 @@ export const verifyPremiumPayment = async (req, res) => {
         }
 
         const expectedSignature = crypto
-            .createHmac("sha256", process.env.RAZORPAY_API_SECRET || "")
+            .createHmac("sha256", config.razorpay.keySecret || "")
             .update(`${razorpay_order_id}|${razorpay_payment_id}`)
             .digest("hex");
 
@@ -296,7 +291,7 @@ export const verifyPremiumPayment = async (req, res) => {
 
 export const premiumWebhook = async (req, res) => {
     try {
-        const secret = process.env.RAZORPAY_PREMIUM_WEBHOOK_SECRET || process.env.RAZORPAY_WEBHOOK_SECRET;
+        const secret = process.env.RAZORPAY_PREMIUM_WEBHOOK_SECRET || config.razorpay.webhookSecret;
 
         if (!secret) {
             console.error("Premium webhook secret is not configured");
