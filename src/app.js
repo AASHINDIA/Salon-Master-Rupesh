@@ -84,6 +84,7 @@ import paymentroute from './Route/Trangin/Payment.js';
 import interested from './Route/InterestedRoute/InterestedRoute.js';
 import premiumRoutes from './Route/Premium/premiumRoute.js';
 import { premiumWebhook } from './Controller/Premium/premiumPayment.js';
+import { trainingRazorpayWebhook } from './Controller/Training/purchase.js';
 import leadsdatasalonemp from './Route/salon_leads/leads.routes.js';
 
 const app = express();
@@ -108,6 +109,7 @@ app.use(cors({
 // so they are registered BEFORE express.json() / express.urlencoded().
 app.post('/api/v1/premium/webhook', express.raw({ type: 'application/json' }), premiumWebhook);
 app.post('/api/v1/sallerroute/listing/payment/webhook', express.raw({ type: 'application/json' }), razorpayWebhook);
+app.post('/api/v1/training/purchase/webhook/razorpay', express.raw({ type: 'application/json' }), trainingRazorpayWebhook);
 
 // Body parsers (after webhooks)
 // Capture the raw body so Razorpay webhook signatures can be verified.

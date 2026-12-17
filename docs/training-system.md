@@ -47,6 +47,13 @@ Logged in:
 - `POST /api/v1/training/purchase/quote` and `POST /api/v1/training/purchase/wallet` —
   buy a mixed cart of courses and lectures; full request/response reference in
   [training-cart-purchase-api.md](./training-cart-purchase-api.md)
+- `POST /api/v1/training/purchase/order`, `POST /api/v1/training/purchase/order/:id/verify`,
+  `GET /api/v1/training/purchase/order/:id`, `POST /api/v1/training/purchase/order/:id/cancel`
+  — hybrid wallet + Razorpay checkout: wallet part is held, Razorpay order is created for only
+  the remaining amount; full guide in
+  [training-hybrid-payment-integration.md](./training-hybrid-payment-integration.md)
+- `POST /api/v1/training/purchase/webhook/razorpay` — Razorpay webhook (raw body, signature
+  verified with `RAZORPAY_WEBHOOK_SECRET`)
 
 Management (owner or super admin):
 

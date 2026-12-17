@@ -20,6 +20,15 @@ import {
 import { isLive } from '../../Utils/training/access.js';
 import { AppError as WalletAppError } from '../../core/errorHandler.js';
 import { v4 as uuidv4 } from 'uuid';
+import { splitPayment, allocateItems } from '../../Utils/training/paymentSplit.js';
+import {
+    createTrainingPurchaseOrder,
+    verifyTrainingPayment,
+    getTrainingPurchaseOrder,
+    cancelTrainingOrder,
+    handleTrainingWebhook,
+} from '../../services/trainingPayments.js';
+import { trainingGateway } from '../../services/trainingGateway.js';
 
 const isHttpStatus = (code) => Number.isInteger(code) && code >= 400 && code <= 599;
 
@@ -147,6 +156,21 @@ export const quoteCart = async (req, res) => {
         const cart = await resolveCart(userId, parseCartItems(req.body));
         const { wallet } = await ensureUserWallet(userId);
         const available = Number(wallet?.balance || 0);
+        const split = splitPayment({
+            totalPaise: cart.totalPaise,
+            walletBalancePaise: available,
+        });
+        const allocated = allocateItems(
+            cart.plan.map((row) => ({
+                key: `${row.type}:${row.id}`,
+                pricePaise: row.pricePaise,
+            })),
+            split.walletPaise,
+        );
+        const allocByKey = new Map(allocated.map((row) => [row.key, row]));
+        const gateway = trainingGateway();
+        const gatewayConfigured = gateway.configured();
+        const canPay = cart.invalid.length === 0 && available >= cart.totalPaise;
 
         return res.json({
             items: cart.resolved,
@@ -158,13 +182,106 @@ export const quoteCart = async (req, res) => {
                 balance: available,
                 heldBalance: Number(wallet?.heldBalance || 0),
             },
-            canPay: cart.invalid.length === 0 && available >= cart.totalPaise,
+            split: {
+                mode: split.mode,
+                totalPaise: split.totalPaise,
+                walletPaise: split.walletPaise,
+                gatewayPaise: split.gatewayPaise,
+                walletAfterPaise: split.walletAfterPaise,
+                gatewayConfigured,
+                items: cart.plan.map((row) => {
+                    const share = allocByKey.get(`${row.type}:${row.id}`);
+                    return {
+                        type: row.type,
+                        id: row.id,
+                        title: row.title || null,
+                        pricePaise: row.pricePaise,
+                        walletPaise: share.walletPaise,
+                        gatewayPaise: share.gatewayPaise,
+                    };
+                }),
+            },
+            canPay,
+            canCheckout: cart.invalid.length === 0
+                && (split.gatewayPaise === 0 || gatewayConfigured),
             shortfallPaise: Math.max(0, cart.totalPaise - available),
         });
     } catch (error) {
         sendError(res, error);
     }
 };
+
+// POST /purchase/order  { items/courseIds/lessonIds, expectedAmountPaise?,
+//   expectedGatewayPaise?, idempotencyKey? }
+//
+// Hybrid checkout. When the wallet covers the total it returns
+// `{ mode: "WALLET", requiresGateway: false }` and the client uses
+// /purchase/wallet. Otherwise it reserves the wallet part with a HOLD and
+// creates a Razorpay order for the remaining `gatewayPaise` only.
+export const createPurchaseOrder = async (req, res) => {
+    try {
+        const items = parseCartItems(req.body);
+        const result = await createTrainingPurchaseOrder({
+            userId: req.user._id,
+            items,
+            body: req.body || {},
+        });
+        const status = result.alreadyPurchased
+            ? 200
+            : (result.reused ? 200 : (result.requiresGateway === false ? 200 : 201));
+        return res.status(status).json(result);
+    } catch (error) {
+        sendError(res, error);
+    }
+};
+
+// POST /purchase/order/:id/verify
+// Body: { razorpayOrderId, razorpayPaymentId, razorpaySignature } (the
+// snake_case Razorpay checkout fields are accepted too).
+export const verifyPurchasePayment = async (req, res) => {
+    try {
+        const body = req.body || {};
+        const result = await verifyTrainingPayment({
+            userId: req.user._id,
+            orderId: req.params.id,
+            razorpayOrderId: body.razorpayOrderId || body.razorpay_order_id,
+            paymentId: body.razorpayPaymentId || body.razorpay_payment_id,
+            signature: body.razorpaySignature || body.razorpay_signature,
+        });
+        return res.json(result);
+    } catch (error) {
+        sendError(res, error);
+    }
+};
+
+// GET /purchase/order/:id  (client polling fallback)
+export const getPurchaseOrder = async (req, res) => {
+    try {
+        const result = await getTrainingPurchaseOrder({
+            userId: req.user._id,
+            orderId: req.params.id,
+        });
+        return res.json(result);
+    } catch (error) {
+        sendError(res, error);
+    }
+};
+
+// POST /purchase/order/:id/cancel  (user closed checkout before paying)
+export const cancelPurchaseOrder = async (req, res) => {
+    try {
+        const result = await cancelTrainingOrder({
+            userId: req.user._id,
+            orderId: req.params.id,
+        });
+        return res.json(result);
+    } catch (error) {
+        sendError(res, error);
+    }
+};
+
+// Raw-body Razorpay webhook, mounted in app.js before the JSON parser.
+export const trainingRazorpayWebhook = handleTrainingWebhook;
 
 // POST /purchase/wallet  { items: [...], expectedAmountPaise?, idempotencyKey? }
 //

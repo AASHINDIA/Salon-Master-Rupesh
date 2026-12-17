@@ -54,6 +54,14 @@ const PurchaseSchema = new Schema({
     amount: { type: Number, required: true },
     currency: { type: String, default: 'INR' },
     status: { type: String, enum: ['paid', 'refunded'], default: 'paid' },
+    // Funding split for this purchase (paise). Older rows may not have these;
+    // refunds fall back to the latest PURCHASE ledger row in that case.
+    paymentSource: { type: String, enum: ['WALLET', 'RAZORPAY', 'HYBRID', 'ADMIN'], default: null },
+    walletPaise: { type: Number, default: 0 },
+    gatewayPaise: { type: Number, default: 0 },
+    paymentOrder: { type: Schema.Types.ObjectId, ref: 'TrainingPaymentOrder', default: null },
+    razorpayOrderId: { type: String, default: null },
+    razorpayPaymentId: { type: String, default: null },
     paymentIds: { type: [String], default: undefined }, // every payment ever used for this purchase
     expiresAt: { type: Date, default: null }, // null = lifetime
 }, { timestamps: true });

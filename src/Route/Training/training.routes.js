@@ -15,9 +15,9 @@ import * as analytics from '../../Controller/Training/analytics.js';
 import * as purchases from '../../Controller/Training/purchase.js';
 import { handle, AppError } from '../../Utils/training/http.js';
 import { requireAdmin, loadManagedCourse } from '../../Utils/training/access.js';
-import { grantAccess, refundPurchase } from '../../Utils/training/purchase.js';
+import { grantAccess } from '../../Utils/training/purchase.js';
 import { createBunnyVideo, deleteBunnyVideo, uploadBunnyFile, waitForBunnyVideo, bunnyThumbnail } from '../../Utils/training/bunny.js';
-import { withTransaction } from '../../core/transaction.js';
+import { refundTrainingPurchase } from '../../services/trainingPayments.js';
 
 import { errorHandler } from '../../Utils/training/errors.js';
 
@@ -99,6 +99,15 @@ router.post('/lessons/:id/purchase/wallet', protect, writeLimit, purchases.buyLe
 router.post('/purchase/quote', protect, purchases.quoteCart);
 // Buy every payable item in a mixed cart with one atomic wallet debit.
 router.post('/purchase/wallet', protect, writeLimit, purchases.buyCartWithWallet);
+// Create a hybrid checkout: wallet part is held, Razorpay order is created
+// for the remaining `gatewayPaise` only. Wallet-only carts need no order.
+router.post('/purchase/order', protect, writeLimit, purchases.createPurchaseOrder);
+// Verify the Razorpay checkout signature and settle the order atomically.
+router.post('/purchase/order/:id/verify', protect, writeLimit, purchases.verifyPurchasePayment);
+// Poll an order's status (purchases included once paid).
+router.get('/purchase/order/:id', protect, purchases.getPurchaseOrder);
+// Cancel an unpaid order and release its wallet hold immediately.
+router.post('/purchase/order/:id/cancel', protect, writeLimit, purchases.cancelPurchaseOrder);
 
 // ---- management (each controller checks ownership) ----
 router.get('/manage/providers', protect, providers.manageProviders);
@@ -243,13 +252,12 @@ router.post('/admin/purchases', protect, handle(async (req, res) => {
 }));
 router.put('/admin/purchases/:id/refund', protect, handle(async (req, res) => {
     requireAdmin(req.user);
-    // Refund status, wallet credit (for wallet purchases) and the ledger row
-    // commit together.
-    const purchase = await withTransaction((session) => refundPurchase({
+    // Refund status, wallet credit, refund intent and ledger row commit
+    // together. Any gateway part is refunded through Razorpay after commit.
+    const purchase = await refundTrainingPurchase({
         purchaseId: req.params.id,
         createdBy: req.user._id,
-        session,
-    }));
+    });
     res.json(purchase);
 }));
 

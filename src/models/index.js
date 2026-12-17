@@ -11,4 +11,5 @@ export { AuditLog } from './AuditLog.js';
 export { PaywallProduct } from './PaywallProduct.js';
 export { Entitlement } from './Entitlement.js';
 export { TrainingLedgerEntry } from './TrainingLedgerEntry.js';
+export { TrainingPaymentOrder } from './TrainingPaymentOrder.js';
 export { default as Plan } from '../Modal/Wallet/Plan.js';

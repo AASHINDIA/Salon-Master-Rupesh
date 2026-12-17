@@ -31,17 +31,51 @@ if (config.razorpay.keyId && config.razorpay.keySecret) {
     return crypto.timingSafeEqual(expectedBuffer, providedBuffer);
   };
 } else {
-  // Mock for testing - provides minimal interface
+  // Mock for testing - provides minimal interface. Echoes the requested
+  // amount/currency so tests can exercise arithmetic without real keys.
+  let mockSeq = 0;
+  const nextId = (prefix) => `${prefix}_test_${Date.now()}_${++mockSeq}`;
   razorpayInstance = {
     orders: {
-      create: async () => ({ id: 'order_test_' + Date.now(), amount: 10000, currency: 'INR' }),
+      create: async (options = {}) => ({
+        id: nextId('order'),
+        amount: options.amount ?? 10000,
+        currency: options.currency || 'INR',
+        receipt: options.receipt,
+        status: 'created',
+      }),
     },
     payments: {
-      fetch: async () => ({ id: 'pay_test_' + Date.now(), status: 'captured', amount: 10000 }),
+      fetch: async (paymentId) => ({
+        id: paymentId || nextId('pay'),
+        status: 'captured',
+        amount: 10000,
+        currency: 'INR',
+      }),
+      capture: async (paymentId, amount, currency = 'INR') => ({
+        id: paymentId,
+        status: 'captured',
+        amount,
+        currency,
+      }),
+      refund: async (paymentId, options = {}) => ({
+        id: nextId('rfnd'),
+        payment_id: paymentId,
+        amount: options.amount,
+        status: 'processed',
+      }),
     },
     refunds: {
-      create: async () => ({ id: 'rfnd_test_' + Date.now(), status: 'processed' }),
-      fetch: async () => ({ id: 'rfnd_test_' + Date.now(), status: 'processed' }),
+      create: async (options = {}) => ({
+        id: nextId('rfnd'),
+        payment_id: options.payment_id,
+        amount: options.amount,
+        status: 'processed',
+      }),
+      fetch: async (refundId) => ({
+        id: refundId || nextId('rfnd'),
+        status: 'processed',
+      }),
     },
     // Mock verify signature - returns true for test signatures
     verify: async ({ order_id, payment_id, signature }) => {

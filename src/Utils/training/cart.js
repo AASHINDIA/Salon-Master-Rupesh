@@ -110,13 +110,15 @@ const item = (type, id, { title = null, price = 0, reason = null, coveredBy = nu
  *   owned      active purchase rows behind the skipped items
  *   totalPaise sum of plan
  */
-export const resolveCart = async (userId, items) => {
+export const resolveCart = async (userId, items, options = {}) => {
+    const { session = null } = options || {};
+    const find = async (query) => (session ? query.session(session) : query).lean();
     const courseIds = items.filter((i) => i.type === 'course').map((i) => i.id);
     const lessonIds = items.filter((i) => i.type === 'lesson').map((i) => i.id);
 
     const [courses, lessons] = await Promise.all([
-        courseIds.length ? Course.find({ _id: { $in: courseIds } }).lean() : [],
-        lessonIds.length ? Lesson.find({ _id: { $in: lessonIds } }).lean() : [],
+        courseIds.length ? find(Course.find({ _id: { $in: courseIds } })) : [],
+        lessonIds.length ? find(Lesson.find({ _id: { $in: lessonIds } })) : [],
     ]);
 
     const courseById = new Map(courses.map((course) => [String(course._id), course]));
@@ -127,7 +129,7 @@ export const resolveCart = async (userId, items) => {
     const parentIds = [...new Set(lessons.map((lesson) => String(lesson.course)))]
         .filter((id) => !courseById.has(id));
     if (parentIds.length) {
-        const parents = await Course.find({ _id: { $in: parentIds } }).lean();
+        const parents = await find(Course.find({ _id: { $in: parentIds } }));
         for (const parent of parents) courseById.set(String(parent._id), parent);
     }
 
@@ -139,7 +141,7 @@ export const resolveCart = async (userId, items) => {
         ...lessonIds.map((id) => ({ lesson: id })),
     ];
     const rows = userId && or.length
-        ? await Purchase.find({ user: userId, $or: or }).lean()
+        ? await find(Purchase.find({ user: userId, $or: or }))
         : [];
     const rowByTarget = new Map();
     for (const row of rows) {
@@ -313,6 +315,13 @@ export const resolveCart = async (userId, items) => {
 // retry of the same cart replays. A client-supplied key must change with the
 // cart contents.
 const KEY_PATTERN = /^[A-Za-z0-9:_.-]{8,128}$/;
+
+// Stable fingerprint of the payable plan (targets and prices). Used to tie a
+// client retry key to the exact cart it was created for.
+export const cartFingerprint = (plan = []) => crypto
+    .createHash('sha256')
+    .update(plan.map((row) => `${row.type}:${row.id}:${row.pricePaise}`).sort().join('|'))
+    .digest('hex');
 
 export const cartIdempotencyKey = (userId, plan, supplied) => {
     if (supplied !== undefined && supplied !== null && supplied !== '') {

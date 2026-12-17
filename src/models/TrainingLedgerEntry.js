@@ -9,7 +9,7 @@ const TrainingLedgerEntrySchema = new Schema({
     // Stable unique key makes retries/duplicate events safe.
     key: { type: String, required: true, unique: true },
     entryType: { type: String, enum: ['PURCHASE', 'REFUND'], required: true },
-    source: { type: String, enum: ['WALLET', 'RAZORPAY', 'ADMIN'], required: true },
+    source: { type: String, enum: ['WALLET', 'RAZORPAY', 'HYBRID', 'ADMIN'], required: true },
     user: { type: Schema.Types.ObjectId, ref: 'User', required: true },
     course: { type: Schema.Types.ObjectId, ref: 'TrainingCourse', required: true },
     // null for a course purchase; set for a single-lecture purchase.
@@ -21,6 +21,11 @@ const TrainingLedgerEntrySchema = new Schema({
     // Wallet transaction id or Razorpay payment id.
     paymentId: { type: String },
     walletTxnId: { type: String },
+    // Exact funding split in paise (WALLET: walletPaise; RAZORPAY: gatewayPaise;
+    // HYBRID: both; ADMIN: both 0).
+    walletPaise: { type: Number },
+    gatewayPaise: { type: Number },
+    razorpayOrderId: { type: String },
     createdBy: { type: Schema.Types.ObjectId, ref: 'User' },
     meta: { type: Schema.Types.Mixed, default: {} },
 }, { timestamps: true });
