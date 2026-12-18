@@ -1,11 +1,10 @@
-import { sendNotification, sendEventNotification, notificationTemplates } from './service.js';
-import { validateBody } from '../../Middlewares/validate.js';
+import { sendNotification } from './service.js';
 import { authenticate } from '../../core/auth.js';
 import Joi from 'joi';
 import { logger } from '../../core/logger.js';
 
 const sendSchema = Joi.object({
-  channel: Joi.string().valid('EMAIL', 'WHATSAPP').required(),
+  channel: Joi.string().valid('EMAIL').required(),
   template: Joi.string().valid(
     'TOPUP_SUCCESS',
     'TOPUP_FAILED',
@@ -16,9 +15,7 @@ const sendSchema = Joi.object({
     'REFUND',
     'REVERSAL',
     'LOW_BALANCE',
-    'SECURITY_ALERT',
-    'TOPUP_SUCCESS_WHATSAPP',
-    'TRANSFER_RECEIVED_WHATSAPP'
+    'SECURITY_ALERT'
   ).required(),
   data: Joi.object().optional(),
 });

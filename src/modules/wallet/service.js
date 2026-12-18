@@ -225,9 +225,12 @@ const resolveHoldTxn = async (walletId, holdRef, session) => {
  */
 const getHoldUsage = async (holdTxn, session) => {
   const references = [holdTxn.txnId, holdTxn._id.toString()];
+  // Do not filter by referenceType: callers may label the RELEASE txn with
+  // their own referenceType (for example TRAINING_ORDER) while still pointing
+  // referenceId at the hold transaction. Filtering to 'HOLD' here would miss
+  // those releases and allow the same hold to be released/captured twice.
   const entries = await Transaction.find({
     walletId: holdTxn.walletId,
-    referenceType: 'HOLD',
     referenceId: { $in: references },
     type: { $in: ['RELEASE', 'CAPTURE'] },
     status: 'SUCCESS',
@@ -415,19 +418,17 @@ const addOutboxNotification = async (txn, wallet, session, meta) => {
   
   // Wallet accounts are keyed by the main application user id, so a matching
   // row may not exist in the legacy `wallet_users` collection. Fall back to
-  // the main app User document for name/email/phone.
+  // the main app User document for name/email.
   let user = await User.findById(wallet.userId).session(session);
   if (!user) {
     const appUser = await MainUser.findById(wallet.userId)
-      .select('name email whatsapp_number')
+      .select('name email')
       .session(session)
       .lean();
     if (appUser) {
       user = {
         name: appUser.name,
         email: appUser.email,
-        phone: appUser.whatsapp_number,
-        whatsappOptIn: Boolean(appUser.whatsapp_number),
       };
     }
   }
@@ -437,10 +438,8 @@ const addOutboxNotification = async (txn, wallet, session, meta) => {
     return;
   }
 
-  const channels = [];
-  if (user.email) channels.push('EMAIL');
-  if (user.whatsappOptIn && user.phone) channels.push('WHATSAPP');
-  if (channels.length === 0) {
+  // Only email notifications are sent; WhatsApp is reserved for OTPs.
+  if (!user.email) {
     logger.info({ walletId: wallet._id }, 'No notification channels available for user');
     return;
   }
@@ -458,13 +457,12 @@ const addOutboxNotification = async (txn, wallet, session, meta) => {
   
   const payload = {
     email: user.email,
-    phone: user.phone,
     subject: getNotificationSubject(eventType),
     template: eventType,
     data: notificationData,
   };
   
-  await addToOutbox(eventType, payload, channels, session);
+  await addToOutbox(eventType, payload, ['EMAIL'], session);
 };
 
 /**

@@ -1,11 +1,10 @@
 import { User } from '../../models/index.js';
 import { sendEmail } from './email.js';
-import { sendWhatsAppTemplate } from './whatsapp.js';
 import { NotificationLog } from '../../models/index.js';
 import { logger } from '../../core/logger.js';
 
 /**
- * Send notification
+ * Send notification (email only; WhatsApp is used for OTPs only)
  */
 export const sendNotification = async (userId, channel, template, data = {}) => {
   try {
@@ -15,43 +14,20 @@ export const sendNotification = async (userId, channel, template, data = {}) => 
       return { success: false, error: 'User not found' };
     }
 
-    let result;
-    let providerId = null;
-    
-    if (channel === 'EMAIL') {
-      const { success, error } = await sendEmail({
-        to: user.email,
-        subject: template,
-        data,
-      });
-      
-      if (!success) {
-        result = { success: false, error };
-      } else {
-        result = { success: true };
-        providerId = 'EMAIL';
-      }
-    } else if (channel === 'WHATSAPP') {
-      if (!user.whatsappOptIn) {
-        logger.warn({ userId, channel, template }, 'User not opted in for WhatsApp');
-        return { success: false, error: 'User not opted in for WhatsApp' };
-      }
-      
-      const { success, error } = await sendWhatsAppTemplate({
-        to: user.phone,
-        templateName: template,
-        variables: data,
-      });
-      
-      if (!success) {
-        result = { success: false, error };
-      } else {
-        result = { success: true };
-        providerId = 'WHATSAPP';
-      }
-    } else {
+    if (channel !== 'EMAIL') {
       return { success: false, error: 'Invalid channel' };
     }
+
+    const { success, error } = await sendEmail({
+      to: user.email,
+      subject: template,
+      data,
+    });
+
+    const result = success
+      ? { success: true }
+      : { success: false, error };
+    const providerId = success ? 'EMAIL' : null;
 
     // Log notification attempt
     await NotificationLog.create({
@@ -172,26 +148,6 @@ export const notificationTemplates = {
     data: (txn) => ({
       name: txn.user?.name || 'User',
       details: txn.details || 'Suspicious activity detected',
-    }),
-  },
-  // WhatsApp templates
-  TOPUP_SUCCESS_WHATSAPP: {
-    channel: 'WHATSAPP',
-    template: 'TOPUP_SUCCESS',
-    data: (txn, wallet) => ({
-      name: txn.user?.name || 'User',
-      amount: txn.amount,
-      balance: wallet.balance,
-      txnId: txn.txnId,
-    }),
-  },
-  TRANSFER_RECEIVED_WHATSAPP: {
-    channel: 'WHATSAPP',
-    template: 'TRANSFER_RECEIVED',
-    data: (txn, wallet) => ({
-      name: txn.user?.name || 'User',
-      amount: txn.amount,
-      senderName: txn.senderName || 'Unknown',
     }),
   },
 };

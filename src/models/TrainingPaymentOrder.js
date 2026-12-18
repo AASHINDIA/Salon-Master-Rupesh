@@ -48,6 +48,10 @@ const TrainingPaymentOrderSchema = new Schema({
     gatewayPaise: { type: Number, required: true, min: 1 },
     mode: { type: String, enum: ['HYBRID', 'RAZORPAY'], required: true },
     currency: { type: String, default: 'INR' },
+    // How the client chose the wallet part: MAX (use as much as possible),
+    // CUSTOM (requestedWalletPaise), or GATEWAY (pay fully through Razorpay).
+    walletPreference: { type: String, enum: ['MAX', 'CUSTOM', 'GATEWAY'], default: 'MAX' },
+    requestedWalletPaise: { type: Number, default: null },
     status: {
         type: String,
         enum: [

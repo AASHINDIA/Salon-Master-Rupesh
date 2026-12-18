@@ -17,7 +17,7 @@ import { Purchase } from '../Modal/Training/Engagement.js';
 import Course from '../Modal/Training/Course.js';
 import Lesson from '../Modal/Training/Lesson.js';
 import { resolveCart, cartFingerprint } from '../Utils/training/cart.js';
-import { splitPayment, allocateItems, refundReceipt } from '../Utils/training/paymentSplit.js';
+import { splitPayment, publicSplit, parseWalletSelection, allocateItems, refundReceipt, MIN_GATEWAY_PAISE } from '../Utils/training/paymentSplit.js';
 import { grantAccess, refundPurchase } from '../Utils/training/purchase.js';
 import { ensureUserWallet } from './walletProvisioning.js';
 import {
@@ -26,7 +26,7 @@ import {
     releaseHold,
     debitWallet,
 } from '../modules/wallet/service.js';
-import { withTransaction, isDuplicateKeyError } from '../core/transaction.js';
+import { withTransaction, isDuplicateKeyError, findAfterDuplicate } from '../core/transaction.js';
 import { trainingGateway } from './trainingGateway.js';
 import { logger } from '../core/logger.js';
 import { AppError } from '../Utils/training/http.js';
@@ -37,12 +37,12 @@ const RESERVED_STALE_MS = 2 * 60 * 1000;
 const EXPIRY_GRACE_MS = 5 * 60 * 1000;
 const REFUND_RETRY_MS = 60 * 1000;
 const IDEMPOTENCY_KEY_PATTERN = /^[A-Za-z0-9:_.-]{8,128}$/;
-// Razorpay rejects orders below the currency minimum (INR 1.00 = 100 paise).
-const MIN_GATEWAY_PAISE = 100;
+// (MIN_GATEWAY_PAISE is imported from paymentSplit.js above.)
 
 const toPlain = (doc) => (typeof doc?.toObject === 'function' ? doc.toObject() : doc);
 
 const isUnpaidLiveStatus = (order) => ['RESERVED', 'CREATED'].includes(order.status);
+const TERMINAL_UNPAID_STATUSES = ['FAILED', 'EXPIRED', 'CANCELLED', 'REFUND_PENDING', 'REFUNDED'];
 
 const validateClientKey = (value) => {
     if (value === undefined || value === null || value === '') return null;
@@ -102,8 +102,28 @@ const releaseOrderHoldInSession = async (order, session, reason = 'ORDER_RELEASE
         });
     } catch (error) {
         const message = String(error?.message || '');
-        if (/Hold transaction not found|already fully used/i.test(message)) return;
-        if (/Insufficient held balance/i.test(message)) return;
+        if (/already fully used/i.test(message)) {
+            // Another release/capture already consumed this hold under a
+            // different key (legacy/manual path): safe to skip.
+            logger.warn(
+                { orderId: String(order._id), walletId: String(order.walletId), reason, err: message },
+                'Wallet hold was already fully used before order release',
+            );
+            return;
+        }
+        if (/Hold transaction not found/i.test(message)) {
+            logger.warn(
+                { orderId: String(order._id), walletId: String(order.walletId), reason, err: message },
+                'Wallet hold transaction not found while releasing order hold',
+            );
+            return;
+        }
+        if (/Insufficient held balance/i.test(message)) {
+            logger.error(
+                { orderId: String(order._id), walletId: String(order.walletId), reason, err: message },
+                'Insufficient held balance while releasing order hold',
+            );
+        }
         throw error;
     }
 };
@@ -369,6 +389,9 @@ const orderWithWallet = (order, wallet = null) => {
             totalPaise: plain.totalPaise,
             walletPaise: plain.walletPaise,
             gatewayPaise: plain.gatewayPaise,
+            minGatewayPaise: MIN_GATEWAY_PAISE,
+            preference: plain.walletPreference || 'MAX',
+            requestedWalletPaise: plain.requestedWalletPaise ?? null,
             gatewayConfigured: configured,
             items: (plain.items || []).map((item) => ({
                 type: item.type,
@@ -389,11 +412,55 @@ const orderWithWallet = (order, wallet = null) => {
     };
 };
 
-export const createTrainingPurchaseOrder = async ({ userId, items, body = {} }) => {
+const parseWalletSelectionOrThrow = (body) => {
+    try {
+        return parseWalletSelection(body);
+    } catch (error) {
+        if (error instanceof RangeError) {
+            throw new AppError(400, error.message, 'INVALID_WALLET_AMOUNT');
+        }
+        throw error;
+    }
+};
+
+const sameWalletSelection = (order, selection) => {
+    const preference = order?.walletPreference || 'MAX';
+    if (preference !== selection.preference) return false;
+    if (selection.preference !== 'CUSTOM') return true;
+    return Number(order?.requestedWalletPaise ?? -1) === Number(selection.requestedWalletPaise);
+};
+
+const isDuplicateOnClientKey = (error) => {
+    if (!isDuplicateKeyError(error)) return false;
+    const keyPattern = error?.keyPattern || {};
+    const keyValue = error?.keyValue || {};
+    return Object.prototype.hasOwnProperty.call(keyPattern, 'clientKey')
+        || Object.prototype.hasOwnProperty.call(keyValue, 'clientKey')
+        || /clientKey/i.test(String(error?.index || error?.message || ''));
+};
+
+const logOrderDuplicateKey = (error, context) => {
+    logger.error(
+        {
+            err: error,
+            code: error?.code,
+            collection: error?.collection || null,
+            index: error?.index || null,
+            keyPattern: error?.keyPattern || null,
+            keyValue: error?.keyValue || null,
+            ...context,
+        },
+        'Training purchase order unique-key conflict',
+    );
+};
+
+export const createTrainingPurchaseOrder = async ({ userId, items, body = {} }, internal = {}) => {
     const gateway = trainingGateway();
     const clientKey = validateClientKey(body.idempotencyKey);
+    const selection = parseWalletSelectionOrThrow(body);
     const expectedAmountPaise = parseExpected(body.expectedAmountPaise, 'expectedAmountPaise');
     const expectedGatewayPaise = parseExpected(body.expectedGatewayPaise, 'expectedGatewayPaise');
+    const expectedWalletPaise = parseExpected(body.expectedWalletPaise, 'expectedWalletPaise');
 
     await ensureUserWallet(userId);
 
@@ -435,30 +502,42 @@ export const createTrainingPurchaseOrder = async ({ userId, items, body = {} }) 
                     clientKey,
                 }).session(session);
                 if (existing) {
-                    if (existing.fingerprint !== fingerprint
-                        || Number(existing.totalPaise) !== cart.totalPaise) {
-                        throw new AppError(
-                            409,
-                            'idempotencyKey was already used for a different cart.',
-                            'IDEMPOTENCY_CONFLICT',
-                        );
-                    }
-                    if (existing.status === 'PAID') {
-                        return { type: 'existing', order: existing, wallet, cart };
-                    }
                     const isLiveCreated = existing.status === 'CREATED'
                         && existing.expiresAt
                         && new Date(existing.expiresAt) > new Date();
-                    if (isLiveCreated) {
-                        return { type: 'existing', order: existing, wallet, cart };
-                    }
                     const isFreshReserved = existing.status === 'RESERVED'
                         && existing.createdAt
                         && Date.now() - new Date(existing.createdAt).getTime() < RESERVED_STALE_MS;
-                    if (isFreshReserved) {
+
+                    if (existing.status === 'PAID' || isLiveCreated || isFreshReserved) {
+                        if (existing.fingerprint !== fingerprint
+                            || Number(existing.totalPaise) !== cart.totalPaise) {
+                            throw new AppError(
+                                409,
+                                'idempotencyKey was already used for a different cart.',
+                                'IDEMPOTENCY_CONFLICT',
+                            );
+                        }
+                        if (!sameWalletSelection(existing, selection)) {
+                            throw new AppError(
+                                409,
+                                'idempotencyKey was already used with a different payment split.',
+                                'IDEMPOTENCY_CONFLICT',
+                            );
+                        }
+                        if (existing.status === 'PAID') {
+                            return { type: 'existing', order: existing, wallet, cart };
+                        }
+                        if (isLiveCreated) {
+                            return { type: 'existing', order: existing, wallet, cart };
+                        }
                         return { type: 'existing', order: existing, wallet, cart, pending: true };
                     }
+
                     if (isUnpaidLiveStatus(existing)) {
+                        // Stale RESERVED or expired CREATED attempt: release its
+                        // hold, mark terminal and clear the key, then continue
+                        // creating a fresh order in this same transaction.
                         await expireOrderInSession(
                             existing,
                             session,
@@ -470,6 +549,12 @@ export const createTrainingPurchaseOrder = async ({ userId, items, body = {} }) 
                         wallet = await Wallet.findOne({ userId }).session(session);
                     } else {
                         // Terminal non-paid state that still carries the key.
+                        // Release any legacy hold that was left behind before
+                        // clearing the key and starting a fresh attempt.
+                        if (TERMINAL_UNPAID_STATUSES.includes(existing.status)) {
+                            await releaseOrderHoldInSession(existing, session, 'STALE_ORDER_CLEANUP');
+                            wallet = await Wallet.findOne({ userId }).session(session);
+                        }
                         await clearClientKey(existing._id, session);
                     }
                 }
@@ -478,14 +563,61 @@ export const createTrainingPurchaseOrder = async ({ userId, items, body = {} }) 
             const split = splitPayment({
                 totalPaise: cart.totalPaise,
                 walletBalancePaise: Number(wallet.balance || 0),
+                requestedWalletPaise: selection.preference === 'CUSTOM'
+                    ? selection.requestedWalletPaise
+                    : null,
+                useWallet: selection.preference !== 'GATEWAY',
             });
 
-            if (split.gatewayPaise > 0 && split.gatewayPaise < MIN_GATEWAY_PAISE) {
+            if (selection.preference === 'CUSTOM') {
+                const available = Number(wallet.balance || 0);
+                if (selection.requestedWalletPaise > cart.totalPaise) {
+                    throw new AppError(
+                        400,
+                        'walletPaise cannot exceed the order total.',
+                        'INVALID_WALLET_AMOUNT',
+                        {
+                            totalPaise: cart.totalPaise,
+                            maxWalletPaise: Math.min(cart.totalPaise, available),
+                        },
+                    );
+                }
+                if (selection.requestedWalletPaise > available) {
+                    throw new AppError(
+                        409,
+                        'Wallet balance changed. Review the updated payment split and try again.',
+                        'SPLIT_CHANGED',
+                        { ...publicSplit(split), availablePaise: available },
+                    );
+                }
+            }
+
+            if (!split.valid) {
                 throw new AppError(
                     400,
                     'The remaining amount for online payment must be at least ₹1. Please add wallet balance or change your cart.',
                     'GATEWAY_AMOUNT_TOO_SMALL',
-                    { gatewayPaise: split.gatewayPaise, minGatewayPaise: MIN_GATEWAY_PAISE },
+                    {
+                        gatewayPaise: split.gatewayPaise,
+                        minGatewayPaise: MIN_GATEWAY_PAISE,
+                        ...publicSplit(split),
+                    },
+                );
+            }
+            if (expectedWalletPaise !== null && expectedWalletPaise !== split.walletPaise) {
+                throw new AppError(
+                    409,
+                    'The payment split changed. Review the updated split and try again.',
+                    'SPLIT_CHANGED',
+                    { expectedWalletPaise, ...publicSplit(split) },
+                );
+            }
+            if (expectedGatewayPaise !== null && expectedGatewayPaise !== split.gatewayPaise) {
+                throw new AppError(
+                    409,
+                    'Your wallet balance changed. Review the new amount and try again.',
+                    'SPLIT_CHANGED',
+                    { expectedGatewayPaise, ...publicSplit(split) },
                 );
             }
 
@@ -527,14 +659,6 @@ export const createTrainingPurchaseOrder = async ({ userId, items, body = {} }) 
                     'GATEWAY_NOT_CONFIGURED',
                 );
             }
-            if (expectedGatewayPaise !== null && expectedGatewayPaise !== split.gatewayPaise) {
-                throw new AppError(
-                    409,
-                    'Your wallet balance changed. Review the new amount and try again.',
-                    'SPLIT_CHANGED',
-                    { expectedGatewayPaise, ...split },
-                );
-            }
 
             const allocated = allocateItems(
                 cart.plan.map((row) => ({
@@ -570,6 +694,10 @@ export const createTrainingPurchaseOrder = async ({ userId, items, body = {} }) 
                 walletPaise: split.walletPaise,
                 gatewayPaise: split.gatewayPaise,
                 mode: split.mode,
+                walletPreference: selection.preference,
+                requestedWalletPaise: selection.preference === 'CUSTOM'
+                    ? selection.requestedWalletPaise
+                    : null,
                 currency: wallet.currency || 'INR',
                 status: 'RESERVED',
                 walletId: wallet._id,
@@ -603,26 +731,67 @@ export const createTrainingPurchaseOrder = async ({ userId, items, body = {} }) 
             return { type: 'created', order, wallet: walletAfter, cart, split };
         });
     } catch (error) {
-        if (isDuplicateKeyError(error) && clientKey) {
-            const existing = await TrainingPaymentOrder.findOne({ user: userId, clientKey });
-            if (existing) {
-                if (existing.status === 'RESERVED') {
-                    throw new AppError(
-                        409,
-                        'This payment order is still being created. Retry in a moment.',
-                        'ORDER_PENDING',
-                    );
-                }
-                const wallet = await Wallet.findOne({ userId }).lean();
-                return {
-                    ...orderWithWallet(existing, wallet),
-                    reused: true,
-                    alreadyPaid: existing.status === 'PAID',
-                    skipped: existing.skipped || [],
-                };
-            }
+        if (!isDuplicateKeyError(error)) throw error;
+        const duplicateContext = {
+            userId: String(userId),
+            clientKey: clientKey || null,
+            collection: error?.collection || null,
+            index: error?.index || null,
+            keyPattern: error?.keyPattern || null,
+            keyValue: error?.keyValue || null,
+        };
+
+        if (!isDuplicateOnClientKey(error)) {
+            logOrderDuplicateKey(error, duplicateContext);
+            throw new AppError(
+                409,
+                'Could not create the purchase order because of a conflicting record. Please try again.',
+                'ORDER_DUPLICATE_CONFLICT',
+            );
         }
-        throw error;
+
+        if (!clientKey) {
+            // A keyless order can only collide on the legacy
+            // (user, clientKey) sparse index where missing clientKey is
+            // indexed as null. Retrying cannot help until the migration runs.
+            logOrderDuplicateKey(error, duplicateContext);
+            throw new AppError(
+                409,
+                'Could not create the purchase order because of a duplicate payment record. Please try again shortly.',
+                'ORDER_KEY_INDEX_CONFLICT',
+            );
+        }
+
+        if (internal.duplicateRetry) {
+            logOrderDuplicateKey(error, duplicateContext);
+            throw new AppError(
+                409,
+                'Could not start a new payment order because another request is completing. Please try again.',
+                'ORDER_RETRY_CONFLICT',
+            );
+        }
+
+        // A concurrent request using the same idempotencyKey may have
+        // committed its order just as this transaction tried to insert.
+        // Wait briefly for the winner to become visible, then re-run the
+        // normal flow so fingerprint/split checks and stale-order cleanup
+        // (hold release + clientKey clear) always apply.
+        const existing = await findAfterDuplicate(
+            () => TrainingPaymentOrder.findOne({ user: userId, clientKey }),
+            { attempts: 6, baseDelayMs: 30 },
+        );
+        if (!existing) {
+            logOrderDuplicateKey(error, duplicateContext);
+            throw new AppError(
+                409,
+                'Could not create the purchase order because of a conflicting record. Please try again.',
+                'ORDER_DUPLICATE_CONFLICT',
+            );
+        }
+        return createTrainingPurchaseOrder(
+            { userId, items, body },
+            { ...internal, duplicateRetry: true },
+        );
     }
 
     if (prepared.type === 'all-owned') {
@@ -726,7 +895,12 @@ export const createTrainingPurchaseOrder = async ({ userId, items, body = {} }) 
             },
             'Could not create Razorpay training order',
         );
-        await failReservedOrder(order._id, error?.message || 'RAZORPAY_ORDER_FAILED').catch(() => {});
+        await failReservedOrder(order._id, error?.message || 'RAZORPAY_ORDER_FAILED').catch((cleanupError) => {
+            logger.error(
+                { err: cleanupError, orderId: String(order._id) },
+                'Could not fail reserved training order after Razorpay order failure',
+            );
+        });
         throw new AppError(
             502,
             'Could not start Razorpay payment. Please try again.',
@@ -764,6 +938,9 @@ const buildSettledResponse = async (order, alreadyProcessed = false) => {
             totalPaise: plain.totalPaise,
             walletPaise: plain.walletPaise,
             gatewayPaise: plain.gatewayPaise,
+            minGatewayPaise: MIN_GATEWAY_PAISE,
+            preference: plain.walletPreference || 'MAX',
+            requestedWalletPaise: plain.requestedWalletPaise ?? null,
             items: (plain.items || []).map((item) => ({
                 type: item.type,
                 id: String(item.id),
@@ -785,6 +962,9 @@ const buildSettledResponse = async (order, alreadyProcessed = false) => {
             id: String(plain._id),
             status: plain.status,
             paidAt: plain.paidAt || null,
+            failureReason: plain.failureReason || null,
+            razorpayOrderId: plain.razorpayOrderId || null,
+            razorpayPaymentId: plain.razorpayPaymentId || null,
         },
     };
 };
@@ -1155,6 +1335,78 @@ export const cancelTrainingOrder = async ({ userId, orderId }) => {
     return orderWithWallet(order, wallet);
 };
 
+// Mark an unpaid order as FAILED and release its wallet hold immediately.
+// Shared by the dedicated `/fail` endpoint (frontend single call after a
+// failed/dismissed Razorpay checkout) and the `payment.failed` webhook.
+//
+// Safety rules:
+//  - PAID / REFUND_PENDING / REFUNDED orders are never modified.
+//  - FAILED / EXPIRED / CANCELLED orders are idempotent no-ops.
+//  - The hold release + status change commit in one Mongo transaction, so a
+//    failed release rolls the whole change back for a safe retry.
+export const failTrainingPaymentOrder = async ({
+    userId = null,
+    orderId = null,
+    razorpayOrderId = null,
+    paymentId = null,
+    reason = null,
+} = {}) => {
+    if (orderId && !mongoose.isValidObjectId(orderId)) {
+        throw new AppError(400, 'Invalid purchase order id', 'INVALID_ORDER_ID');
+    }
+    if (!orderId && !razorpayOrderId) {
+        throw new AppError(400, 'Purchase order reference is required.', 'ORDER_REFERENCE_REQUIRED');
+    }
+
+    const outcome = await withTransaction(async (session) => {
+        const filter = orderId
+            ? { _id: orderId }
+            : { razorpayOrderId: String(razorpayOrderId) };
+        const order = await TrainingPaymentOrder.findOne(filter).session(session);
+        if (!order) {
+            if (userId) throw new AppError(404, 'Purchase order not found.', 'ORDER_NOT_FOUND');
+            return { state: 'ignored', order: null };
+        }
+        if (userId && String(order.user) !== String(userId)) {
+            throw new AppError(404, 'Purchase order not found.', 'ORDER_NOT_FOUND');
+        }
+        if (order.status === 'PAID') {
+            return { state: 'already-paid', order: toPlain(order) };
+        }
+        if (['REFUND_PENDING', 'REFUNDED'].includes(order.status)) {
+            return { state: 'refunding', order: toPlain(order) };
+        }
+        if (!isUnpaidLiveStatus(order)) {
+            return { state: 'already-failed', order: toPlain(order) };
+        }
+
+        const failureReason = (typeof reason === 'string' && reason.trim()
+            ? reason.trim()
+            : 'PAYMENT_FAILED').slice(0, 500);
+        if (paymentId) order.lastFailedPaymentId = String(paymentId);
+        await expireOrderInSession(order, session, 'FAILED', failureReason);
+        return { state: 'failed', order: toPlain(order) };
+    });
+
+    if (!outcome.order) {
+        return { outcome: outcome.state, order: null, wallet: null };
+    }
+    if (outcome.state === 'already-paid' || outcome.state === 'refunding') {
+        return { outcome: outcome.state, order: outcome.order };
+    }
+
+    const wallet = outcome.order.walletId
+        ? await Wallet.findById(outcome.order.walletId).lean()
+        : null;
+    return {
+        ...orderWithWallet(outcome.order, wallet),
+        outcome: outcome.state,
+        alreadyFailed: outcome.state === 'already-failed',
+        idempotentReplay: outcome.state === 'already-failed',
+        failureReason: outcome.order.failureReason || null,
+    };
+};
+
 // ---- webhook ----
 
 export const handleTrainingWebhook = async (req, res) => {
@@ -1229,17 +1481,24 @@ export const handleTrainingWebhook = async (req, res) => {
                 }
             } else if (type === 'payment.failed') {
                 if (paymentEntityRaw?.order_id) {
-                    // Keep the order + hold alive: the user may retry checkout
-                    // on the same Razorpay order.
-                    await TrainingPaymentOrder.updateOne(
-                        { razorpayOrderId: paymentEntityRaw.order_id, status: { $in: ['RESERVED', 'CREATED'] } },
-                        {
-                            $set: {
-                                failureReason: paymentEntityRaw.error_description || 'Payment attempt failed',
-                                lastFailedPaymentId: paymentEntityRaw.id || null,
-                            },
-                        },
-                    );
+                    const failed = await failTrainingPaymentOrder({
+                        razorpayOrderId: paymentEntityRaw.order_id,
+                        paymentId: paymentEntityRaw.id || null,
+                        reason: paymentEntityRaw.error_description
+                            || paymentEntityRaw.error_reason
+                            || 'PAYMENT_FAILED',
+                    });
+                    if (failed.outcome === 'ignored') {
+                        logger.warn(
+                            { razorpayOrderId: paymentEntityRaw.order_id, paymentId: paymentEntityRaw.id || null },
+                            'payment.failed webhook for unknown training order ignored',
+                        );
+                    } else if (failed.outcome === 'already-paid' || failed.outcome === 'refunding') {
+                        logger.info(
+                            { razorpayOrderId: paymentEntityRaw.order_id, outcome: failed.outcome },
+                            'payment.failed ignored for paid/refunding training order',
+                        );
+                    }
                 }
             } else if (['refund.processed', 'refund.failed', 'refund.created'].includes(type)) {
                 if (refundEntity?.id) {
@@ -1352,6 +1611,162 @@ export const processTrainingOrderExpiry = async ({
     return summary;
 };
 
+// One-time repair for wallet holds left locked by older failure/expiry paths.
+// Dry-run by default; pass `apply: true` to release holds and clean metadata.
+export const repairStuckTrainingHolds = async ({
+    apply = false,
+    now = new Date(),
+    graceMs = EXPIRY_GRACE_MS,
+    reserveTimeoutMs = RESERVED_STALE_MS,
+} = {}) => {
+    const nowMs = now.getTime();
+    const summary = {
+        dryRun: !apply,
+        scanned: 0,
+        eligible: 0,
+        released: 0,
+        clearedKeys: 0,
+        skipped: 0,
+        errors: 0,
+        orders: [],
+    };
+
+    const candidates = await TrainingPaymentOrder.find({
+        walletHoldTxnId: { $ne: null },
+        status: { $in: ['FAILED', 'EXPIRED', 'CANCELLED', 'CREATED', 'RESERVED'] },
+    }).select('_id').lean();
+    summary.scanned = candidates.length;
+
+    for (const candidate of candidates) {
+        try {
+            const plan = await withTransaction(async (session) => {
+                const order = await TrainingPaymentOrder.findById(candidate._id).session(session);
+                if (!order || !order.walletHoldTxnId) return { skip: 'NO_HOLD' };
+                if (order.status === 'PAID'
+                    || ['REFUND_PENDING', 'REFUNDED'].includes(order.status)) {
+                    return { skip: 'PAID_OR_REFUNDING' };
+                }
+
+                let nextStatus = null;
+                let reason = null;
+                if (['FAILED', 'EXPIRED', 'CANCELLED'].includes(order.status)) {
+                    nextStatus = order.status;
+                    reason = order.failureReason || `STUCK_${order.status}`;
+                } else if (order.status === 'CREATED'
+                    && (order.lastFailedPaymentId || order.failureReason)) {
+                    nextStatus = 'FAILED';
+                    reason = order.failureReason || 'PAYMENT_FAILED';
+                } else if (order.status === 'CREATED'
+                    && order.expiresAt
+                    && new Date(order.expiresAt).getTime() <= nowMs - graceMs) {
+                    nextStatus = 'EXPIRED';
+                    reason = 'ORDER_EXPIRED';
+                } else if (order.status === 'RESERVED'
+                    && !order.razorpayOrderId
+                    && order.createdAt
+                    && new Date(order.createdAt).getTime() <= nowMs - reserveTimeoutMs) {
+                    nextStatus = 'FAILED';
+                    reason = 'ORDER_CREATION_INCOMPLETE';
+                } else {
+                    return { skip: 'LIVE_OR_RECENT' };
+                }
+
+                const capture = await Transaction.findOne({
+                    walletId: order.walletId,
+                    idempotencyKey: `training-order-capture:${order._id}`,
+                    status: 'SUCCESS',
+                }).session(session);
+                if (capture) return { skip: 'ALREADY_CAPTURED' };
+
+                const release = await Transaction.findOne({
+                    walletId: order.walletId,
+                    idempotencyKey: `training-order-release:${order._id}`,
+                    status: 'SUCCESS',
+                }).session(session);
+                if (release) {
+                    const hadKey = Boolean(order.clientKey);
+                    const needsMetadata = (order.status === 'CREATED' && nextStatus)
+                        || order.failureReason !== reason
+                        || hadKey;
+                    if (!needsMetadata) return { skip: 'ALREADY_RELEASED_CLEAN' };
+                    if (apply) {
+                        let changed = false;
+                        if (order.status === 'CREATED' && nextStatus) {
+                            order.status = nextStatus;
+                            changed = true;
+                        }
+                        if (order.failureReason !== reason) {
+                            order.failureReason = reason;
+                            changed = true;
+                        }
+                        if (changed) await order.save({ session });
+                        if (hadKey) await clearClientKey(order._id, session);
+                    }
+                    return {
+                        eligible: true,
+                        action: 'CLEAR_METADATA',
+                        reason,
+                        status: apply ? order.status : nextStatus,
+                        clearedKey: apply && hadKey,
+                    };
+                }
+
+                if (!apply) {
+                    return {
+                        eligible: true,
+                        action: 'RELEASE_HOLD',
+                        reason,
+                        status: nextStatus,
+                        walletPaise: order.walletPaise,
+                    };
+                }
+
+                await releaseOrderHoldInSession(order, session, reason);
+                order.status = nextStatus;
+                order.failureReason = reason;
+                await order.save({ session });
+                const hadKey = Boolean(order.clientKey);
+                if (hadKey) await clearClientKey(order._id, session);
+                return {
+                    eligible: true,
+                    action: 'RELEASE_HOLD',
+                    reason,
+                    status: order.status,
+                    clearedKey: hadKey,
+                };
+            });
+
+            if (plan.skip) {
+                summary.skipped += 1;
+                continue;
+            }
+            summary.eligible += 1;
+            if (apply && plan.action === 'RELEASE_HOLD') summary.released += 1;
+            if (plan.clearedKey) summary.clearedKeys += 1;
+            summary.orders.push({
+                orderId: String(candidate._id),
+                action: plan.action,
+                reason: plan.reason,
+                status: plan.status,
+                ...(plan.walletPaise !== undefined && { walletPaise: plan.walletPaise }),
+            });
+        } catch (error) {
+            summary.errors += 1;
+            logger.error(
+                { err: error, orderId: String(candidate._id) },
+                'Could not repair stuck training hold',
+            );
+            summary.orders.push({
+                orderId: String(candidate._id),
+                action: 'ERROR',
+                message: String(error?.message || error),
+            });
+        }
+    }
+
+    return summary;
+};
+
 // Admin purchase refund: run the DB refund transaction, then send the gateway
 // leg(s) to Razorpay. Safe to call again to retry a failed gateway refund.
 export const refundTrainingPurchase = async ({ purchaseId, createdBy = null }) => {
@@ -1381,10 +1796,12 @@ export default {
     createTrainingPurchaseOrder,
     verifyTrainingPayment,
     settleTrainingPayment,
+    failTrainingPaymentOrder,
     getTrainingPurchaseOrder,
     cancelTrainingOrder,
     handleTrainingWebhook,
     processTrainingOrderExpiry,
     processOrderRefund,
+    repairStuckTrainingHolds,
     refundTrainingPurchase,
 };

@@ -25,8 +25,11 @@ import {
   setTrainingGateway,
   resetTrainingGateway,
 } from '../src/services/trainingGateway.js';
-import { processTrainingOrderExpiry } from '../src/services/trainingPayments.js';
-import { holdWallet } from '../src/modules/wallet/service.js';
+import {
+  processTrainingOrderExpiry,
+  repairStuckTrainingHolds,
+} from '../src/services/trainingPayments.js';
+import { holdWallet, releaseHold } from '../src/modules/wallet/service.js';
 import { withTransaction } from '../src/core/transaction.js';
 
 let app;
@@ -177,8 +180,18 @@ const quote = (token, items) => request(app)
   .set(auth(token))
   .send({ items });
 
+const quoteBody = (token, body) => request(app)
+  .post('/api/v1/training/purchase/quote')
+  .set(auth(token))
+  .send(body);
+
 const createOrder = (token, body) => request(app)
   .post('/api/v1/training/purchase/order')
+  .set(auth(token))
+  .send(body);
+
+const failOrder = (token, orderId, body = {}) => request(app)
+  .post(`/api/v1/training/purchase/order/${orderId}/fail`)
   .set(auth(token))
   .send(body);
 
@@ -280,6 +293,16 @@ describe('Training hybrid (wallet + Razorpay) purchases', () => {
     await addUser('single', 25001);
     await addUser('stale', 25001);
     await addUser('config', 25001);
+    await addUser('failApi', 25001);
+    await addUser('failedPaid', 25001);
+    await addUser('failRzpOnly', 0);
+    await addUser('splitCustom', 25001);
+    await addUser('splitGateway', 25001);
+    await addUser('splitAdjust', 39950);
+    await addUser('lateFail', 25001);
+    await addUser('repairLegacy', 25001);
+    await addUser('legacyKey', 25001);
+    await addUser('staleWalletFull', 40000);
 
     admin = await makeUser('admin', 'superadmin');
     adminToken = sign(admin, 'superadmin');
@@ -544,6 +567,19 @@ describe('Training hybrid (wallet + Razorpay) purchases', () => {
       walletPaise: 25001,
     });
     expect(verifyRes.body.order).toMatchObject({ id: order.id, status: 'PAID' });
+    expect(verifyRes.body.wallet).toMatchObject({ balance: 0, heldBalance: 0, currency: 'INR' });
+    expect(verifyRes.body.split).toMatchObject({
+      mode: 'HYBRID',
+      totalPaise: 40000,
+      walletPaise: 25001,
+      gatewayPaise: 14999,
+      preference: 'MAX',
+      requestedWalletPaise: null,
+      items: expect.arrayContaining([
+        expect.objectContaining({ type: 'course', walletPaise: 18751, gatewayPaise: 11249 }),
+        expect.objectContaining({ type: 'lesson', walletPaise: 6250, gatewayPaise: 3750 }),
+      ]),
+    });
 
     const paidWallet = await Wallet.findById(wallet._id).lean();
     expect(paidWallet.balance).toBe(0);
@@ -769,10 +805,16 @@ describe('Training hybrid (wallet + Razorpay) purchases', () => {
     expect((await TrainingPaymentOrder.findById(order.id).lean()).status).toBe('PAID');
   }, 40000);
 
-  test('payment.failed keeps the order and hold open so checkout can be retried', async () => {
+  test('payment.failed releases the wallet hold immediately and allows a same-key retry', async () => {
     const { token, user, wallet } = identities.failRetry;
-    const orderRes = await createOrder(token, { items: cartOf() }).expect(201);
+    const orderRes = await createOrder(token, {
+      items: cartOf(),
+      idempotencyKey: 'payment-failed-retry-key',
+    }).expect(201);
     const order = orderRes.body.order;
+    let freshWallet = await Wallet.findById(wallet._id).lean();
+    expect(freshWallet.balance).toBe(0);
+    expect(freshWallet.heldBalance).toBe(25001);
 
     const failedRaw = JSON.stringify({
       event: 'payment.failed',
@@ -793,29 +835,175 @@ describe('Training hybrid (wallet + Razorpay) purchases', () => {
     await postWebhook(failedRaw, signWebhook(failedRaw), 'evt_payment_failed_1').expect(200);
 
     const afterFail = await TrainingPaymentOrder.findById(order.id).lean();
-    expect(afterFail.status).toBe('CREATED');
+    expect(afterFail.status).toBe('FAILED');
     expect(afterFail.failureReason).toBe('Card declined');
     expect(afterFail.lastFailedPaymentId).toBe('pay_failed_attempt_1');
+    expect(afterFail.clientKey).toBeUndefined();
     expect(afterFail.razorpayPaymentId).toBeUndefined();
     expect(await Purchase.countDocuments({ user: user._id })).toBe(0);
-    let freshWallet = await Wallet.findById(wallet._id).lean();
+
+    freshWallet = await Wallet.findById(wallet._id).lean();
+    expect(freshWallet.balance).toBe(25001);
+    expect(freshWallet.heldBalance).toBe(0);
+    const txns = await Transaction.find({ walletId: wallet._id }).lean();
+    expect(txns.map((txn) => txn.type).sort()).toEqual(['HOLD', 'RELEASE']);
+
+    // Duplicate failure webhook delivery with a new event id is idempotent.
+    createdWebhookEvents.push('evt_payment_failed_2');
+    await postWebhook(failedRaw, signWebhook(failedRaw), 'evt_payment_failed_2').expect(200);
+    freshWallet = await Wallet.findById(wallet._id).lean();
+    expect(freshWallet.balance).toBe(25001);
+    expect(await Transaction.countDocuments({ walletId: wallet._id })).toBe(2);
+
+    // Retry with the same idempotencyKey starts a brand-new order.
+    const retryOrderRes = await createOrder(token, {
+      items: cartOf(),
+      idempotencyKey: 'payment-failed-retry-key',
+    }).expect(201);
+    expect(retryOrderRes.body.order.id).not.toBe(order.id);
+    expect(retryOrderRes.body.order.status).toBe('CREATED');
+    freshWallet = await Wallet.findById(wallet._id).lean();
     expect(freshWallet.balance).toBe(0);
     expect(freshWallet.heldBalance).toBe(25001);
 
     const retryPaymentId = 'pay_failed_retry_ok_1';
-    registerPayment(retryPaymentId, order.razorpayOrderId, 14999, 'captured');
-    await verifyOrder(token, order.id, {
-      razorpayOrderId: order.razorpayOrderId,
+    registerPayment(retryPaymentId, retryOrderRes.body.order.razorpayOrderId, 14999, 'captured');
+    const verifyRes = await verifyOrder(token, retryOrderRes.body.order.id, {
+      razorpayOrderId: retryOrderRes.body.order.razorpayOrderId,
       razorpayPaymentId: retryPaymentId,
-      razorpaySignature: signPayment(order.razorpayOrderId, retryPaymentId),
+      razorpaySignature: signPayment(retryOrderRes.body.order.razorpayOrderId, retryPaymentId),
     }).expect(200);
+    expect(verifyRes.body.purchases).toHaveLength(2);
+    expect((await TrainingPaymentOrder.findById(retryOrderRes.body.order.id).lean()).status).toBe('PAID');
+    freshWallet = await Wallet.findById(wallet._id).lean();
+    expect(freshWallet.balance).toBe(0);
+    expect(freshWallet.heldBalance).toBe(0);
+    expect(await Transaction.countDocuments({ walletId: wallet._id })).toBe(4);
+  }, 40000);
 
-    expect((await TrainingPaymentOrder.findById(order.id).lean()).status).toBe('PAID');
+  test('POST /purchase/order/:id/fail releases the hold once, returns wallet and protects paid orders', async () => {
+    const { token, wallet } = identities.failApi;
+    const orderRes = await createOrder(token, {
+      items: cartOf(),
+      idempotencyKey: 'fail-api-key-1',
+    }).expect(201);
+    const order = orderRes.body.order;
+    expect(orderRes.body.wallet).toMatchObject({ balance: 0, heldBalance: 25001 });
+
+    const wrongUser = await failOrder(identities.hybrid.token, order.id, { reason: 'nope' }).expect(404);
+    expect(wrongUser.body.code).toBe('ORDER_NOT_FOUND');
+    const invalidId = await failOrder(token, 'not-an-object-id', {}).expect(400);
+    expect(invalidId.body.code).toBe('INVALID_ORDER_ID');
+
+    const failed = await failOrder(token, order.id, {
+      reason: 'Checkout dismissed',
+      razorpayPaymentId: 'pay_fail_api_attempt',
+    }).expect(200);
+    expect(failed.body).toMatchObject({
+      outcome: 'failed',
+      alreadyFailed: false,
+      idempotentReplay: false,
+      failureReason: 'Checkout dismissed',
+    });
+    expect(failed.body.order).toMatchObject({ id: order.id, status: 'FAILED' });
+    expect(failed.body.wallet).toMatchObject({ balance: 25001, heldBalance: 0, currency: 'INR' });
+    expect(failed.body.split).toMatchObject({ walletPaise: 25001, gatewayPaise: 14999 });
+
+    const stored = await TrainingPaymentOrder.findById(order.id).lean();
+    expect(stored.status).toBe('FAILED');
+    expect(stored.lastFailedPaymentId).toBe('pay_fail_api_attempt');
+    expect(stored.clientKey).toBeUndefined();
+
+    // Repeating /fail is idempotent: no double release or extra transactions.
+    const repeat = await failOrder(token, order.id, { reason: 'Retry tap' }).expect(200);
+    expect(repeat.body).toMatchObject({
+      outcome: 'already-failed',
+      alreadyFailed: true,
+      idempotentReplay: true,
+    });
+    expect(repeat.body.order.status).toBe('FAILED');
+    expect(repeat.body.wallet).toMatchObject({ balance: 25001, heldBalance: 0 });
+    const txns = await Transaction.find({ walletId: wallet._id }).lean();
+    expect(txns.map((txn) => txn.type).sort()).toEqual(['HOLD', 'RELEASE']);
+
+    // The released hold is accounted as fully used: a manual second release
+    // with a different idempotency key must fail.
+    await expect(withTransaction((session) => releaseHold(
+      wallet._id, 25001, stored.walletHoldTxnId, session,
+      { idempotencyKey: 'manual-release-after-fail' },
+    ))).rejects.toThrow(/already fully used/i);
+
+    // Retrying with the same key starts fresh without duplicate-key errors.
+    const next = await createOrder(token, {
+      items: cartOf(),
+      idempotencyKey: 'fail-api-key-1',
+    }).expect(201);
+    expect(next.body.order.id).not.toBe(order.id);
+
+    // Paid order: /fail must never modify it.
+    const paid = identities.failedPaid;
+    const paidOrderRes = await createOrder(paid.token, { items: cartOf() }).expect(201);
+    const paidOrder = paidOrderRes.body.order;
+    const paidPaymentId = 'pay_failed_paid_ok';
+    registerPayment(paidPaymentId, paidOrder.razorpayOrderId, 14999, 'captured');
+    await verifyOrder(paid.token, paidOrder.id, {
+      razorpayOrderId: paidOrder.razorpayOrderId,
+      razorpayPaymentId: paidPaymentId,
+      razorpaySignature: signPayment(paidOrder.razorpayOrderId, paidPaymentId),
+    }).expect(200);
+    const conflict = await failOrder(paid.token, paidOrder.id, { reason: 'late failure' }).expect(409);
+    expect(conflict.body.code).toBe('ORDER_ALREADY_PAID');
+    expect((await TrainingPaymentOrder.findById(paidOrder.id).lean()).status).toBe('PAID');
+    expect((await Wallet.findById(paid.wallet._id).lean()).heldBalance).toBe(0);
+
+    // Razorpay-only failed order has no wallet side effects.
+    const rzp = identities.failRzpOnly;
+    const rzpOrderRes = await createOrder(rzp.token, { items: cartOf() }).expect(201);
+    const rzpFail = await failOrder(rzp.token, rzpOrderRes.body.order.id, { reason: 'Declined' }).expect(200);
+    expect(rzpFail.body.order.status).toBe('FAILED');
+    expect(rzpFail.body.wallet).toMatchObject({ balance: 0, heldBalance: 0 });
+    expect(await Transaction.countDocuments({ walletId: rzp.wallet._id })).toBe(0);
+  }, 60000);
+
+  test('late captured payment after /fail collects from the restored balance and grants once', async () => {
+    const { token, user, wallet } = identities.lateFail;
+    const orderRes = await createOrder(token, {
+      items: cartOf(),
+      idempotencyKey: 'late-fail-order-1',
+    }).expect(201);
+    const order = orderRes.body.order;
+    await failOrder(token, order.id, { reason: 'Card declined' }).expect(200);
+    let freshWallet = await Wallet.findById(wallet._id).lean();
+    expect(freshWallet).toMatchObject({ balance: 25001, heldBalance: 0 });
+
+    // Razorpay capture webhook arrives late for the same failed order.
+    const paymentId = 'pay_late_after_fail_1';
+    registerPayment(paymentId, order.razorpayOrderId, 14999, 'captured');
+    const raw = JSON.stringify({
+      event: 'payment.captured',
+      payload: {
+        payment: {
+          entity: {
+            id: paymentId,
+            order_id: order.razorpayOrderId,
+            amount: 14999,
+            currency: 'INR',
+            status: 'captured',
+          },
+        },
+      },
+    });
+    createdWebhookEvents.push('evt_late_after_fail_1');
+    await postWebhook(raw, signWebhook(raw), 'evt_late_after_fail_1').expect(200);
+
+    const stored = await TrainingPaymentOrder.findById(order.id).lean();
+    expect(stored.status).toBe('PAID');
     expect(await Purchase.countDocuments({ user: user._id })).toBe(2);
     freshWallet = await Wallet.findById(wallet._id).lean();
     expect(freshWallet.balance).toBe(0);
     expect(freshWallet.heldBalance).toBe(0);
-    expect(await Transaction.countDocuments({ walletId: wallet._id })).toBe(2);
+    const txns = await Transaction.find({ walletId: wallet._id }).lean();
+    expect(txns.map((txn) => txn.type).sort()).toEqual(['DEBIT', 'HOLD', 'RELEASE']);
   }, 40000);
 
   test('cart changed before settlement refunds only the gateway part and restores the wallet', async () => {
@@ -1116,6 +1304,39 @@ describe('Training hybrid (wallet + Razorpay) purchases', () => {
       expectedGatewayPaise: 14000,
     }).expect(409);
     expect(splitChanged.body.code).toBe('SPLIT_CHANGED');
+
+    // A wallet that now covers the full total also invalidates a stale
+    // hybrid expectation (gateway part must be checked before wallet-only).
+    const full = identities.staleWalletFull;
+    const staleGateway = await createOrder(full.token, {
+      items: cartOf(),
+      expectedAmountPaise: 40000,
+      expectedGatewayPaise: 14999,
+    }).expect(409);
+    expect(staleGateway.body.code).toBe('SPLIT_CHANGED');
+    expect(staleGateway.body.details).toMatchObject({
+      expectedGatewayPaise: 14999,
+      mode: 'WALLET', walletPaise: 40000, gatewayPaise: 0, valid: true,
+    });
+    expect(staleGateway.body.details).not.toHaveProperty('split');
+    expect(await TrainingPaymentOrder.countDocuments({ user: full.user._id })).toBe(0);
+    expect((await Wallet.findById(full.wallet._id).lean())).toMatchObject({
+      balance: 40000, heldBalance: 0,
+    });
+    const walletOnly = await createOrder(full.token, {
+      items: cartOf(),
+      expectedAmountPaise: 40000,
+      expectedGatewayPaise: 0,
+      expectedWalletPaise: 40000,
+    }).expect(200);
+    expect(walletOnly.body).toMatchObject({
+      mode: 'WALLET', requiresGateway: false, nextAction: 'PAY_WITH_WALLET',
+      split: { preference: 'MAX', walletPaise: 40000, gatewayPaise: 0 },
+    });
+    expect(await TrainingPaymentOrder.countDocuments({ user: full.user._id })).toBe(0);
+    expect((await Wallet.findById(full.wallet._id).lean())).toMatchObject({
+      balance: 40000, heldBalance: 0,
+    });
 
     // Quote first, then price changes before the order is created.
     const quoted = await quote(token, cartOf()).expect(200);
@@ -1444,6 +1665,348 @@ describe('Training hybrid (wallet + Razorpay) purchases', () => {
       walletId: wallet._id, type: 'REFUND',
     })).toBe(2);
   }, 40000);
+
+  test('payment split optimization supports max, custom, zero-wallet and minimum gateway rules', async () => {
+    const custom = splitPayment({
+      totalPaise: 40000, walletBalancePaise: 25001, requestedWalletPaise: 10000,
+    });
+    expect(custom).toMatchObject({
+      mode: PAYMENT_MODES.HYBRID, walletPaise: 10000, gatewayPaise: 30000,
+      preference: 'CUSTOM', adjusted: false, valid: true,
+    });
+    const fullGateway = splitPayment({
+      totalPaise: 40000, walletBalancePaise: 25001, useWallet: false,
+    });
+    expect(fullGateway).toMatchObject({
+      mode: PAYMENT_MODES.RAZORPAY, walletPaise: 0, gatewayPaise: 40000,
+      preference: 'GATEWAY', valid: true,
+    });
+    const adjusted = splitPayment({ totalPaise: 40000, walletBalancePaise: 39950 });
+    expect(adjusted).toMatchObject({
+      mode: PAYMENT_MODES.HYBRID, walletPaise: 39900, gatewayPaise: 100,
+      adjusted: true, adjustReason: 'ADJUSTED_TO_MIN_GATEWAY', valid: true,
+    });
+    const covers = splitPayment({ totalPaise: 40000, walletBalancePaise: 40000 });
+    expect(covers).toMatchObject({
+      mode: PAYMENT_MODES.WALLET, walletPaise: 40000, gatewayPaise: 0, valid: true,
+    });
+    const invalid = splitPayment({ totalPaise: 99, walletBalancePaise: 0 });
+    expect(invalid).toMatchObject({ valid: false, adjustReason: 'GATEWAY_BELOW_MINIMUM' });
+    const smallWallet = splitPayment({ totalPaise: 99, walletBalancePaise: 99 });
+    expect(smallWallet).toMatchObject({
+      mode: PAYMENT_MODES.WALLET, walletPaise: 99, gatewayPaise: 0, valid: true,
+    });
+    const customClampedToMin = splitPayment({
+      totalPaise: 40000, walletBalancePaise: 40000, requestedWalletPaise: 39950,
+    });
+    expect(customClampedToMin).toMatchObject({
+      mode: PAYMENT_MODES.HYBRID, preference: 'CUSTOM', requestedWalletPaise: 39950,
+      walletPaise: 39900, gatewayPaise: 100, adjusted: true,
+      adjustReason: 'ADJUSTED_TO_MIN_GATEWAY', valid: true,
+    });
+    const customFullWallet = splitPayment({
+      totalPaise: 40000, walletBalancePaise: 40000, requestedWalletPaise: 40000,
+    });
+    expect(customFullWallet).toMatchObject({
+      mode: PAYMENT_MODES.WALLET, preference: 'CUSTOM',
+      walletPaise: 40000, gatewayPaise: 0, adjusted: false, valid: true,
+    });
+
+    const { token, user, wallet } = identities.splitCustom;
+    const defaultQuote = await quote(token, cartOf()).expect(200);
+    expect(defaultQuote.body.split).toMatchObject({
+      preference: 'MAX', walletPaise: 25001, gatewayPaise: 14999, valid: true,
+    });
+    expect(defaultQuote.body.wallet).toMatchObject({ balance: 25001, maxUsablePaise: 25001 });
+    expect(defaultQuote.body.paymentOptions).toMatchObject({
+      maxUsablePaise: 25001,
+      minGatewayPaise: 100,
+      canUseWallet: true,
+      canUseCustomWallet: true,
+      canPayFullRazorpay: true,
+      canPayFullWallet: false,
+    });
+
+    const customQuote = await quoteBody(token, { items: cartOf(), walletPaise: 10000 }).expect(200);
+    expect(customQuote.body.split).toMatchObject({
+      preference: 'CUSTOM', requestedWalletPaise: 10000,
+      walletPaise: 10000, gatewayPaise: 30000,
+    });
+    const gatewayQuote = await quoteBody(token, { items: cartOf(), useWallet: false }).expect(200);
+    expect(gatewayQuote.body.split).toMatchObject({
+      mode: 'RAZORPAY', preference: 'GATEWAY', walletPaise: 0, gatewayPaise: 40000,
+    });
+    expect(gatewayQuote.body.paymentOptions.canPayFullRazorpay).toBe(true);
+    // walletPaise: 0 means the same as useWallet: false.
+    const zeroWalletQuote = await quoteBody(token, {
+      items: cartOf(), walletPaise: 0, useWallet: true,
+    }).expect(200);
+    expect(zeroWalletQuote.body.split).toMatchObject({
+      mode: 'RAZORPAY', preference: 'GATEWAY', walletPaise: 0, gatewayPaise: 40000,
+    });
+
+    for (const body of [
+      { items: cartOf(), useWallet: 'false' },
+      { items: cartOf(), walletPaise: -1 },
+      { items: cartOf(), walletPaise: 10.5 },
+      { items: cartOf(), walletPaise: 'abc' },
+      { items: cartOf(), useWallet: false, walletPaise: 100 },
+      { items: cartOf(), walletPaise: 40001 },
+    ]) {
+      const bad = await quoteBody(token, body).expect(400);
+      expect(bad.body.code).toBe('INVALID_WALLET_AMOUNT');
+    }
+
+    const orderRes = await createOrder(token, {
+      items: cartOf(),
+      walletPaise: 10000,
+      expectedAmountPaise: 40000,
+      expectedWalletPaise: 10000,
+      expectedGatewayPaise: 30000,
+      idempotencyKey: 'custom-split-order-1',
+    }).expect(201);
+    expect(orderRes.body.split).toMatchObject({
+      preference: 'CUSTOM',
+      requestedWalletPaise: 10000,
+      walletPaise: 10000,
+      gatewayPaise: 30000,
+    });
+    expect(orderRes.body.order.amount).toBe(30000);
+    expect(gatewayCalls.createOrder[gatewayCalls.createOrder.length - 1]).toMatchObject({ amount: 30000 });
+    let freshWallet = await Wallet.findById(wallet._id).lean();
+    expect(freshWallet.balance).toBe(15001);
+    expect(freshWallet.heldBalance).toBe(10000);
+    const stored = await TrainingPaymentOrder.findById(orderRes.body.order.id).lean();
+    expect(stored).toMatchObject({
+      walletPreference: 'CUSTOM',
+      requestedWalletPaise: 10000,
+      walletPaise: 10000,
+      gatewayPaise: 30000,
+    });
+
+    // Stale or invalid selections are rejected without moving money.
+    const staleSplit = await createOrder(token, {
+      items: cartOf(), walletPaise: 0, expectedWalletPaise: 10000,
+    }).expect(409);
+    expect(staleSplit.body.code).toBe('SPLIT_CHANGED');
+    const overBalance = await createOrder(token, {
+      items: cartOf(), walletPaise: 25001,
+    }).expect(409);
+    expect(overBalance.body.code).toBe('SPLIT_CHANGED');
+    const overTotal = await createOrder(token, {
+      items: cartOf(), walletPaise: 40001,
+    }).expect(400);
+    expect(overTotal.body.code).toBe('INVALID_WALLET_AMOUNT');
+    expect(await TrainingPaymentOrder.countDocuments({ user: user._id })).toBe(1);
+
+    const paymentId = 'pay_custom_split_ok_1';
+    registerPayment(paymentId, orderRes.body.order.razorpayOrderId, 30000, 'captured');
+    const verifyRes = await verifyOrder(token, orderRes.body.order.id, {
+      razorpayOrderId: orderRes.body.order.razorpayOrderId,
+      razorpayPaymentId: paymentId,
+      razorpaySignature: signPayment(orderRes.body.order.razorpayOrderId, paymentId),
+    }).expect(200);
+    expect(verifyRes.body.purchases).toHaveLength(2);
+    const ledger = await TrainingLedgerEntry.find({
+      user: user._id, entryType: 'PURCHASE',
+    }).lean();
+    expect(ledger).toHaveLength(2);
+    expect(ledger.reduce((sum, row) => sum + row.walletPaise, 0)).toBe(10000);
+    expect(ledger.reduce((sum, row) => sum + row.gatewayPaise, 0)).toBe(30000);
+    freshWallet = await Wallet.findById(wallet._id).lean();
+    expect(freshWallet.balance).toBe(15001);
+    expect(freshWallet.heldBalance).toBe(0);
+
+    // Full Razorpay selection ignores wallet balance and leaves it untouched.
+    const gw = identities.splitGateway;
+    const gwOrderRes = await createOrder(gw.token, { items: cartOf(), useWallet: false }).expect(201);
+    expect(gwOrderRes.body.mode).toBe('RAZORPAY');
+    expect(gwOrderRes.body.split).toMatchObject({
+      preference: 'GATEWAY', walletPaise: 0, gatewayPaise: 40000,
+    });
+    expect(gwOrderRes.body.wallet).toMatchObject({ balance: 25001, heldBalance: 0 });
+    expect(await Transaction.countDocuments({ walletId: gw.wallet._id })).toBe(0);
+    const gwPaymentId = 'pay_gateway_selected_ok_1';
+    registerPayment(gwPaymentId, gwOrderRes.body.order.razorpayOrderId, 40000, 'captured');
+    const gwVerify = await verifyOrder(gw.token, gwOrderRes.body.order.id, {
+      razorpayOrderId: gwOrderRes.body.order.razorpayOrderId,
+      razorpayPaymentId: gwPaymentId,
+      razorpaySignature: signPayment(gwOrderRes.body.order.razorpayOrderId, gwPaymentId),
+    }).expect(200);
+    expect(gwVerify.body.purchases).toHaveLength(2);
+    for (const row of gwVerify.body.purchases) {
+      expect(row.paymentSource).toBe('RAZORPAY');
+      expect(row.walletPaise).toBe(0);
+      expect(row.gatewayPaise).toBe(Math.round(row.amount * 100));
+    }
+    freshWallet = await Wallet.findById(gw.wallet._id).lean();
+    expect(freshWallet.balance).toBe(25001);
+    expect(freshWallet.heldBalance).toBe(0);
+
+    // ₹1 gateway minimum: balance 39950 -> wallet 39900 + online 100.
+    const adj = identities.splitAdjust;
+    const adjQuote = await quote(adj.token, cartOf()).expect(200);
+    expect(adjQuote.body.split).toMatchObject({
+      walletPaise: 39900,
+      gatewayPaise: 100,
+      adjusted: true,
+      adjustReason: 'ADJUSTED_TO_MIN_GATEWAY',
+      valid: true,
+      mode: 'HYBRID',
+    });
+    const adjOrder = await createOrder(adj.token, {
+      items: cartOf(),
+      expectedWalletPaise: 39900,
+      expectedGatewayPaise: 100,
+    }).expect(201);
+    expect(adjOrder.body.order.amount).toBe(100);
+    expect(adjOrder.body.split).toMatchObject({ walletPaise: 39900, gatewayPaise: 100 });
+    freshWallet = await Wallet.findById(adj.wallet._id).lean();
+    expect(freshWallet.balance).toBe(50);
+    expect(freshWallet.heldBalance).toBe(39900);
+
+    // Custom wallet that covers the full total goes through wallet-only mode.
+    const full = identities.staleWalletFull;
+    const fullQuote = await quoteBody(full.token, {
+      items: cartOf(), walletPaise: 40000,
+    }).expect(200);
+    expect(fullQuote.body.split).toMatchObject({
+      mode: 'WALLET', preference: 'CUSTOM', requestedWalletPaise: 40000,
+      walletPaise: 40000, gatewayPaise: 0, valid: true,
+    });
+    const fullOrder = await createOrder(full.token, {
+      items: cartOf(),
+      walletPaise: 40000,
+      expectedAmountPaise: 40000,
+      expectedWalletPaise: 40000,
+      expectedGatewayPaise: 0,
+    }).expect(200);
+    expect(fullOrder.body).toMatchObject({
+      mode: 'WALLET',
+      requiresGateway: false,
+      nextAction: 'PAY_WITH_WALLET',
+      split: { preference: 'CUSTOM', requestedWalletPaise: 40000, walletPaise: 40000, gatewayPaise: 0 },
+    });
+    expect(await TrainingPaymentOrder.countDocuments({ user: full.user._id })).toBe(0);
+    expect((await Wallet.findById(full.wallet._id).lean())).toMatchObject({
+      balance: 40000, heldBalance: 0,
+    });
+  }, 60000);
+
+  test('a failed order that still carries a clientKey is cleaned up before a fresh order', async () => {
+    const { token, wallet } = identities.legacyKey;
+    const legacyId = new mongoose.Types.ObjectId();
+    let holdTxn;
+    await withTransaction(async (session) => {
+      const held = await holdWallet(wallet._id, 25001, uuidv4(), session, {
+        idempotencyKey: `training-order-hold:${legacyId}`,
+        referenceType: 'TRAINING_ORDER',
+        referenceId: String(legacyId),
+      });
+      holdTxn = held.txn;
+    });
+    await TrainingPaymentOrder.create({
+      _id: legacyId,
+      user: identities.legacyKey.user._id,
+      clientKey: 'legacy-retry-key-1',
+      fingerprint: 'legacy-retry-fingerprint',
+      items: [{
+        type: 'course',
+        id: courseA._id,
+        course: courseA._id,
+        lesson: null,
+        title: courseA.title,
+        pricePaise: 40000,
+        walletPaise: 25001,
+        gatewayPaise: 14999,
+      }],
+      totalPaise: 40000,
+      walletPaise: 25001,
+      gatewayPaise: 14999,
+      mode: 'HYBRID',
+      status: 'FAILED',
+      walletId: wallet._id,
+      walletHoldTxnId: holdTxn.txnId,
+      failureReason: 'PAYMENT_FAILED',
+      expiresAt: new Date(Date.now() + 20 * 60 * 1000),
+    });
+    let freshWallet = await Wallet.findById(wallet._id).lean();
+    expect(freshWallet).toMatchObject({ balance: 0, heldBalance: 25001 });
+
+    const res = await createOrder(token, {
+      items: cartOf(),
+      idempotencyKey: 'legacy-retry-key-1',
+    }).expect(201);
+    expect(res.body.order.id).not.toBe(String(legacyId));
+    expect(res.body.order.status).toBe('CREATED');
+    const legacy = await TrainingPaymentOrder.findById(legacyId).lean();
+    expect(legacy.clientKey).toBeUndefined();
+    freshWallet = await Wallet.findById(wallet._id).lean();
+    expect(freshWallet.balance).toBe(0);
+    expect(freshWallet.heldBalance).toBe(25001);
+    const txns = await Transaction.find({ walletId: wallet._id }).lean();
+    expect(txns.map((txn) => txn.type).sort()).toEqual(['HOLD', 'HOLD', 'RELEASE']);
+  }, 40000);
+
+  test('repairStuckTrainingHolds releases legacy failed holds only when applied', async () => {
+    const { user, wallet } = identities.repairLegacy;
+    const orderId = new mongoose.Types.ObjectId();
+    let holdTxn;
+    await withTransaction(async (session) => {
+      const held = await holdWallet(wallet._id, 25001, uuidv4(), session, {
+        idempotencyKey: `training-order-hold:${orderId}`,
+        referenceType: 'TRAINING_ORDER',
+        referenceId: String(orderId),
+      });
+      holdTxn = held.txn;
+    });
+    await TrainingPaymentOrder.create({
+      _id: orderId,
+      user: user._id,
+      clientKey: 'legacy-failed-key-1',
+      fingerprint: 'legacy-failed-fingerprint',
+      items: [{
+        type: 'course',
+        id: courseA._id,
+        course: courseA._id,
+        lesson: null,
+        title: courseA.title,
+        pricePaise: 40000,
+        walletPaise: 25001,
+        gatewayPaise: 14999,
+      }],
+      totalPaise: 40000,
+      walletPaise: 25001,
+      gatewayPaise: 14999,
+      mode: 'HYBRID',
+      status: 'CREATED',
+      walletId: wallet._id,
+      walletHoldTxnId: holdTxn.txnId,
+      lastFailedPaymentId: 'pay_legacy_failed_1',
+      failureReason: 'Card declined',
+      expiresAt: new Date(Date.now() + 20 * 60 * 1000),
+    });
+    let freshWallet = await Wallet.findById(wallet._id).lean();
+    expect(freshWallet).toMatchObject({ balance: 0, heldBalance: 25001 });
+
+    const dry = await repairStuckTrainingHolds();
+    expect(dry).toMatchObject({ dryRun: true, released: 0 });
+    expect(dry.eligible).toBeGreaterThanOrEqual(1);
+    freshWallet = await Wallet.findById(wallet._id).lean();
+    expect(freshWallet.heldBalance).toBe(25001);
+
+    const applied = await repairStuckTrainingHolds({ apply: true });
+    expect(applied.released).toBeGreaterThanOrEqual(1);
+    const stored = await TrainingPaymentOrder.findById(orderId).lean();
+    expect(stored.status).toBe('FAILED');
+    expect(stored.clientKey).toBeUndefined();
+    freshWallet = await Wallet.findById(wallet._id).lean();
+    expect(freshWallet).toMatchObject({ balance: 25001, heldBalance: 0 });
+
+    const again = await repairStuckTrainingHolds({ apply: true });
+    expect(again.released).toBe(0);
+    expect(await Transaction.countDocuments({ walletId: wallet._id })).toBe(2);
+  }, 60000);
 
   test('orders without a clientKey never collide, and unsetting the key is safe', async () => {
     const { user } = identities.stale;

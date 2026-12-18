@@ -104,6 +104,9 @@ router.post('/purchase/wallet', protect, writeLimit, purchases.buyCartWithWallet
 router.post('/purchase/order', protect, writeLimit, purchases.createPurchaseOrder);
 // Verify the Razorpay checkout signature and settle the order atomically.
 router.post('/purchase/order/:id/verify', protect, writeLimit, purchases.verifyPurchasePayment);
+// One call after a failed/dismissed checkout: release the wallet hold, mark
+// the order FAILED and return the restored wallet balance.
+router.post('/purchase/order/:id/fail', protect, writeLimit, purchases.failPurchasePayment);
 // Poll an order's status (purchases included once paid).
 router.get('/purchase/order/:id', protect, purchases.getPurchaseOrder);
 // Cancel an unpaid order and release its wallet hold immediately.

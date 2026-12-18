@@ -20,10 +20,17 @@ import {
 import { isLive } from '../../Utils/training/access.js';
 import { AppError as WalletAppError } from '../../core/errorHandler.js';
 import { v4 as uuidv4 } from 'uuid';
-import { splitPayment, allocateItems } from '../../Utils/training/paymentSplit.js';
+import {
+    splitPayment,
+    publicSplit,
+    parseWalletSelection,
+    allocateItems,
+    MIN_GATEWAY_PAISE,
+} from '../../Utils/training/paymentSplit.js';
 import {
     createTrainingPurchaseOrder,
     verifyTrainingPayment,
+    failTrainingPaymentOrder,
     getTrainingPurchaseOrder,
     cancelTrainingOrder,
     handleTrainingWebhook,
@@ -166,12 +173,37 @@ export const buyWithWallet = async (req, res) => {
 export const quoteCart = async (req, res) => {
     try {
         const userId = req.user._id;
+        let selection;
+        try {
+            selection = parseWalletSelection(req.body || {});
+        } catch (error) {
+            if (error instanceof RangeError) {
+                throw new AppError(400, error.message, 'INVALID_WALLET_AMOUNT');
+            }
+            throw error;
+        }
         const cart = await resolveCart(userId, parseCartItems(req.body));
         const { wallet } = await ensureUserWallet(userId);
         const available = Number(wallet?.balance || 0);
+        if (selection.preference === 'CUSTOM'
+            && selection.requestedWalletPaise > cart.totalPaise) {
+            throw new AppError(
+                400,
+                'walletPaise cannot exceed the order total.',
+                'INVALID_WALLET_AMOUNT',
+                {
+                    totalPaise: cart.totalPaise,
+                    maxWalletPaise: Math.min(cart.totalPaise, available),
+                },
+            );
+        }
         const split = splitPayment({
             totalPaise: cart.totalPaise,
             walletBalancePaise: available,
+            requestedWalletPaise: selection.preference === 'CUSTOM'
+                ? selection.requestedWalletPaise
+                : null,
+            useWallet: selection.preference !== 'GATEWAY',
         });
         const allocated = allocateItems(
             cart.plan.map((row) => ({
@@ -183,7 +215,8 @@ export const quoteCart = async (req, res) => {
         const allocByKey = new Map(allocated.map((row) => [row.key, row]));
         const gateway = trainingGateway();
         const gatewayConfigured = gateway.configured();
-        const canPay = cart.invalid.length === 0 && available >= cart.totalPaise;
+        const cartValid = cart.invalid.length === 0;
+        const canPay = cartValid && available >= cart.totalPaise;
 
         return res.json({
             items: cart.resolved,
@@ -194,13 +227,10 @@ export const quoteCart = async (req, res) => {
             wallet: {
                 balance: available,
                 heldBalance: Number(wallet?.heldBalance || 0),
+                maxUsablePaise: split.maxWalletPaise,
             },
             split: {
-                mode: split.mode,
-                totalPaise: split.totalPaise,
-                walletPaise: split.walletPaise,
-                gatewayPaise: split.gatewayPaise,
-                walletAfterPaise: split.walletAfterPaise,
+                ...publicSplit(split),
                 gatewayConfigured,
                 items: cart.plan.map((row) => {
                     const share = allocByKey.get(`${row.type}:${row.id}`);
@@ -214,8 +244,20 @@ export const quoteCart = async (req, res) => {
                     };
                 }),
             },
+            paymentOptions: {
+                maxUsablePaise: split.maxWalletPaise,
+                minGatewayPaise: MIN_GATEWAY_PAISE,
+                canUseWallet: cartValid && available > 0 && cart.totalPaise > 0,
+                canUseCustomWallet: cartValid && available > 0
+                    && cart.totalPaise >= MIN_GATEWAY_PAISE,
+                canPayFullRazorpay: cartValid && gatewayConfigured
+                    && cart.totalPaise >= MIN_GATEWAY_PAISE,
+                canPayFullWallet: cartValid && available >= cart.totalPaise
+                    && cart.totalPaise > 0,
+            },
             canPay,
-            canCheckout: cart.invalid.length === 0
+            canCheckout: cartValid
+                && split.valid
                 && (split.gatewayPaise === 0 || gatewayConfigured),
             shortfallPaise: Math.max(0, cart.totalPaise - available),
         });
@@ -261,6 +303,37 @@ export const verifyPurchasePayment = async (req, res) => {
             paymentId: body.razorpayPaymentId || body.razorpay_payment_id,
             signature: body.razorpaySignature || body.razorpay_signature,
         });
+        return res.json(result);
+    } catch (error) {
+        sendError(res, error);
+    }
+};
+
+// POST /purchase/order/:id/fail
+// One call from the app after a failed/dismissed Razorpay checkout: release
+// the wallet hold, mark the order FAILED, clear its idempotency key and return
+// the restored wallet so no extra status/wallet fetch is needed.
+export const failPurchasePayment = async (req, res) => {
+    try {
+        const body = req.body || {};
+        const result = await failTrainingPaymentOrder({
+            userId: req.user._id,
+            orderId: req.params.id,
+            paymentId: body.razorpayPaymentId || body.razorpay_payment_id || body.paymentId || null,
+            reason: typeof body.reason === 'string' ? body.reason : null,
+        });
+        if (result.outcome === 'already-paid') {
+            throw new AppError(409, 'This order is already paid.', 'ORDER_ALREADY_PAID', {
+                orderId: String(result.order._id),
+                status: 'PAID',
+            });
+        }
+        if (result.outcome === 'refunding') {
+            throw new AppError(409, 'This order is being refunded.', 'ORDER_REFUNDING', {
+                orderId: String(result.order._id),
+                status: result.order.status,
+            });
+        }
         return res.json(result);
     } catch (error) {
         sendError(res, error);

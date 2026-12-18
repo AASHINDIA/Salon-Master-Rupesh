@@ -73,11 +73,6 @@ export const config = {
     user: process.env.EMAIL_USER,
     pass: process.env.EMAIL_PASS,
   },
-  whatsapp: {
-    token: process.env.WHATSAPP_TOKEN,
-    phoneId: process.env.WHATSAPP_PHONE_ID,
-    groupId: process.env.WHATSAPP_GROUP_ID,
-  },
   logging: {
     level: process.env.LOG_LEVEL || 'info',
   },
