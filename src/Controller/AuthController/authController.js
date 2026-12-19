@@ -13,7 +13,7 @@ import Salon from '../../Modal/Salon/Salon.js';
 import Candidate from '../../Modal/Candidate/Candidate.js';
 import { ensureOwnerMember } from '../../services/ownershipService.js';
 import { verifyGoogleOwnership, verifyGoogleWebOwnership } from '../../Config/OAuth.js';
-import { sendWhatsAppOtp, verifyWhatsAppOtp } from '../../Utils/whatsapp.js';
+import { sendWhatsAppOtp } from '../../Utils/whatsapp.js';
 import { getPremiumStatus } from '../../Utils/premium.js';
 import { normalizePhone } from '../../services/jobPostingImport.service.js';
 import { provisionUserWallet } from '../../services/walletProvisioning.js';
@@ -401,7 +401,7 @@ export const verifyOtp = async (req, res) => {
       
 
         // Verify OTP from DB
-        if (user.otp_code !== otp) {
+        if (!user.otp_code || String(user.otp_code).trim() !== String(otp).trim()) {
             // Increment OTP attempts
             user.otp_attempts += 1;
             await user.save();
@@ -416,7 +416,9 @@ export const verifyOtp = async (req, res) => {
         // OTP verified successfully
         user.otp_verified = true;
         user.otp_attempts = 0;
+        user.otp_code = undefined;
         user.otp_expires_at = null;
+        user.otp_sent_at = null;
         // Generate tokens
         const { accessToken, refreshToken } = user.generateTokens();
         user.access_token = accessToken;
@@ -595,7 +597,7 @@ export const verifyLoginOtp = async (req, res) => {
             return res.status(400).json({ success: false, message: "OTP expired. Request a new one" });
         }
 
-        if (!user.otp_code || user.otp_code !== otp) {
+        if (!user.otp_code || String(user.otp_code).trim() !== String(otp).trim()) {
             user.otp_attempts += 1;
             await user.save();
             return res.status(400).json({
@@ -609,6 +611,7 @@ export const verifyLoginOtp = async (req, res) => {
 
         user.otp_verified = true;
         user.otp_attempts = 0;
+        user.otp_code = undefined;
         user.otp_expires_at = null;
         user.otp_sent_at = null;
         user.imported = false;
@@ -728,9 +731,34 @@ export const requestPasswordReset = async (req, res) => {
 };
 
 // Reset Password (verify OTP + update password)
+const MAX_OTP_ATTEMPTS = 5;
+
 export const resetPassword = async (req, res) => {
     try {
-        const { whatsapp_number, otp, newPassword } = req.body;
+        const { whatsapp_number, otp, newPassword } = req.body || {};
+
+        const { normalized: normalizedPhone } = normalizePhone(whatsapp_number);
+        if (!normalizedPhone || !/^\d{10,15}$/.test(normalizedPhone)) {
+            return res.status(422).json({
+                success: false,
+                message: "Invalid WhatsApp number",
+            });
+        }
+
+        const otpCode = otp === undefined || otp === null ? "" : String(otp).trim();
+        if (!/^\d{4,6}$/.test(otpCode)) {
+            return res.status(422).json({
+                success: false,
+                message: "Invalid OTP format",
+            });
+        }
+
+        if (typeof newPassword !== "string" || newPassword.length < 6) {
+            return res.status(422).json({
+                success: false,
+                message: "Password must be at least 6 characters long",
+            });
+        }
 
         // Find user
         const user = await findUserByPhone(whatsapp_number);
@@ -738,6 +766,20 @@ export const resetPassword = async (req, res) => {
             return res.status(404).json({
                 success: false,
                 message: "User not found",
+            });
+        }
+
+        if (user.isSuspended) {
+            return res.status(403).json({
+                success: false,
+                message: "This account has been suspended",
+            });
+        }
+
+        if (user.otp_attempts >= MAX_OTP_ATTEMPTS) {
+            return res.status(429).json({
+                success: false,
+                message: "Too many invalid OTP attempts. Please request a new OTP.",
             });
         }
 
@@ -749,18 +791,11 @@ export const resetPassword = async (req, res) => {
             });
         }
 
-        // Check if we have a UID
-        if (!user.whatsapp_uid) {
-            return res.status(400).json({
-                success: false,
-                message: "OTP session invalid. Please request a new OTP."
-            });
-        }
-
-        // Verify OTP with WhatsApp service
-        const verificationResponse = await verifyWhatsAppOtp(user.whatsapp_uid, otp);
-
-        if (!verificationResponse.success) {
+        // Verify against the OTP stored when the reset was requested. The
+        // WhatsApp verification API uses a separate UID namespace from the send
+        // API, so it rejected every valid code. Other OTP flows already verify
+        // against the stored code.
+        if (!user.otp_code || String(user.otp_code).trim() !== otpCode) {
             // Increment OTP attempts
             user.otp_attempts += 1;
             await user.save();
@@ -776,7 +811,9 @@ export const resetPassword = async (req, res) => {
         user.password = newPassword;
         user.otp_verified = true;
         user.otp_attempts = 0;
+        user.otp_code = undefined;
         user.otp_expires_at = null;
+        user.otp_sent_at = null;
         await user.save();
 
         return res.status(200).json({
@@ -828,6 +865,7 @@ export const resendOtp = async (req, res) => {
             user.whatsapp_uid = otpResponse.uid;  // 🔹 store provider UID
         }
         user.otp_code = otp;                          // keep OTP for internal checks if needed
+        user.otp_sent_at = new Date();
         user.otp_expires_at = setOtpExpiry();
         user.otp_attempts = 0;
         await user.save();
@@ -1132,38 +1170,32 @@ export const adminVerifyOtp = async (req, res) => {
             return res.status(400).json({ success: false, message: "OTP expired. Request a new one" });
         }
 
-        if (!user.whatsapp_uid) {
-            return res.status(400).json({ success: false, message: "OTP session invalid. Please request a new OTP." });
+        if (user.otp_attempts >= MAX_OTP_ATTEMPTS) {
+            return res.status(429).json({
+                success: false,
+                message: "Too many invalid OTP attempts. Please request a new OTP.",
+            });
         }
 
-        // Since we are using an external service that may not have a GET verify endpoint
-        // Or if the UID format from the provider isn't a standard 'uid' for their GET API
-        // We will trust the local OTP validation if the provider check fails with "Invalid uid"
-        const verificationResponse = await verifyWhatsAppOtp(user.whatsapp_uid, otp);
-
-        if (!verificationResponse.success) {
-            // Ponytail: If provider returns "Invalid uid", fallback to checking user.otp_code locally
-            if (verificationResponse.error && (verificationResponse.error.message?.includes("Invalid uid") || verificationResponse.error === "Invalid uid" || String(verificationResponse.error).includes("Invalid uid"))) {
-                if (user.otp_code !== otp) {
-                    user.otp_attempts += 1;
-                    await user.save();
-                    return res.status(400).json({ success: false, message: "Invalid OTP", attempts: user.otp_attempts });
-                }
-            } else {
-                user.otp_attempts += 1;
-                await user.save();
-                return res.status(400).json({
-                    success: false,
-                    message: "Invalid OTP. Please check and try again",
-                    attempts: user.otp_attempts
-                });
-            }
+        // Verify against the OTP stored in the database. No external WhatsApp
+        // verify API is used: the verify provider uses a different UID namespace
+        // from the send provider and rejects valid codes.
+        if (!user.otp_code || String(user.otp_code).trim() !== String(otp).trim()) {
+            user.otp_attempts += 1;
+            await user.save();
+            return res.status(400).json({
+                success: false,
+                message: "Invalid OTP. Please check and try again",
+                attempts: user.otp_attempts
+            });
         }
 
         // OTP verified successfully
         user.otp_verified = true;
         user.otp_attempts = 0;
+        user.otp_code = undefined;
         user.otp_expires_at = null;
+        user.otp_sent_at = null;
 
         const { accessToken, refreshToken } = user.generateTokens();
         user.access_token = accessToken;
