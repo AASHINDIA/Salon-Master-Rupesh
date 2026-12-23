@@ -69,6 +69,20 @@ export const reconciliationErrors = new client.Counter({
   registers: [register],
 });
 
+export const otpSendAttempts = new client.Counter({
+  name: 'otp_send_attempts_total',
+  help: 'Total OTP send attempts by purpose and result',
+  labelNames: ['purpose', 'result'],
+  registers: [register],
+});
+
+export const otpBlockedTotal = new client.Counter({
+  name: 'otp_blocked_total',
+  help: 'Total OTP send requests rejected because a phone or IP is blocked',
+  labelNames: ['scope'],
+  registers: [register],
+});
+
 // Middleware to collect HTTP metrics
 export const metricsMiddleware = (req, res, next) => {
   const start = Date.now();

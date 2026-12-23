@@ -1,8 +1,15 @@
 // services/whatsappService.js
 import axios from "axios";
 import dotenv from "dotenv";
+import { beginOtpSend, finishOtpSend } from "../services/otpRateLimit.js";
 
 dotenv.config();
+
+// Simple circuit breaker: after repeated provider failures, stop hammering the
+// WhatsApp API for a short cool-down instead of amplifying the outage.
+const providerState = { consecutiveFailures: 0, openUntil: 0 };
+const PROVIDER_FAILURE_THRESHOLD = 5;
+const PROVIDER_COOLDOWN_MS = 60 * 1000;
 
 const WHATSAPP_API_KEY = process.env.WHATSAPP_API_KEY;
 const WHATSAPP_SEND = process.env.WHATSAPP_SEND_OTP_URL;
@@ -25,8 +32,44 @@ export function extractUid(responseData) {
 }
 
 // Send OTP
-export async function sendWhatsAppOtp(mobile, otp) {
+// `options` captures the caller context for rate limiting and tracing:
+//   { req, userId, purpose }
+// The caller's IP and destination phone are recorded (phone masked + hashed)
+// and 4 sends / 5 min per phone (25 distinct phones / 5 min per IP backstop)
+// are enforced here, so every OTP flow shares the same protection.
+export async function sendWhatsAppOtp(mobile, otp, options = {}) {
+    const { req = null, userId = null, purpose = "unknown" } = options || {};
     const number = mobile;
+
+    // Reserve the attempt before touching the provider so concurrent bursts
+    // cannot slip past the limit.
+    const attempt = await beginOtpSend({ req, phone: number, userId, purpose });
+
+    if (!attempt?.allowed) {
+        return {
+            success: false,
+            blocked: true,
+            code: attempt?.code || "OTP_RATE_LIMITED",
+            message: attempt?.message || "Too many OTP requests. Please try again later.",
+            error: attempt?.message || "Too many OTP requests. Please try again later.",
+            scope: attempt?.scope || null,
+            retryAfter: attempt?.retryAfter || 60,
+            blockedUntil: attempt?.blockedUntil || null,
+            data: null,
+            uid: null,
+        };
+    }
+
+    if (Date.now() < providerState.openUntil) {
+        await finishOtpSend(attempt.logId, { success: false, reason: "provider_circuit_open", purpose });
+        return {
+            success: false,
+            error: "WhatsApp provider temporarily unavailable",
+            data: null,
+            uid: null,
+        };
+    }
+
     try {
         // Never log the OTP or the full phone number: logs are widely readable
         // and an OTP in a log file is a ready-made account takeover.
@@ -58,6 +101,10 @@ export async function sendWhatsAppOtp(mobile, otp) {
 
         console.log("WhatsApp OTP Send Response:", resp.data);
 
+        providerState.consecutiveFailures = 0;
+        providerState.openUntil = 0;
+        await finishOtpSend(attempt.logId, { success: true, purpose });
+
         const responseData = resp.data;
         return {
             success: true,
@@ -66,6 +113,19 @@ export async function sendWhatsAppOtp(mobile, otp) {
         };
     } catch (err) {
         console.error("WhatsApp OTP Send Error:", err?.response?.data || err.message);
+
+        providerState.consecutiveFailures += 1;
+        if (providerState.consecutiveFailures >= PROVIDER_FAILURE_THRESHOLD) {
+            providerState.openUntil = Date.now() + PROVIDER_COOLDOWN_MS;
+            providerState.consecutiveFailures = 0;
+            console.error("WhatsApp provider circuit opened for 60s after repeated failures");
+        }
+
+        await finishOtpSend(attempt.logId, {
+            success: false,
+            reason: err?.response?.data ? JSON.stringify(err.response.data) : err.message,
+            purpose,
+        });
 
         return {
             success: false,

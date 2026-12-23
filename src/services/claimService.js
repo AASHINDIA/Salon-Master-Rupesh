@@ -279,7 +279,11 @@ export const startClaim = async ({
 
     const isNewClaim = claim.resend_count === 0 && claim.status === 'INITIATED';
     const otp = generateNumericOtp();
-    const sendResult = await sendWhatsAppOtp(phone, otp);
+    const sendResult = await sendWhatsAppOtp(phone, otp, {
+        req,
+        userId,
+        purpose: claim.resend_count > 0 ? 'claim_resend' : 'claim',
+    });
 
     if (!sendResult?.success) {
         if (isNewClaim) {
@@ -287,6 +291,18 @@ export const startClaim = async ({
             claim.active = false;
             await claim.save();
             await releaseSalon(salon._id);
+        }
+        if (sendResult?.blocked) {
+            throw new ClaimError(
+                'OTP_RATE_LIMITED',
+                sendResult.message,
+                429,
+                {
+                    blockedUntil: sendResult.blockedUntil,
+                    retryAfter: sendResult.retryAfter,
+                    scope: sendResult.scope,
+                }
+            );
         }
         throw new ClaimError(
             'OTP_SEND_FAILED',

@@ -102,12 +102,28 @@ export const startTransfer = async ({
     }
 
     const otp = generateNumericOtp();
-    const sendResult = await sendWhatsAppOtp(phone.normalized, otp);
+    const sendResult = await sendWhatsAppOtp(phone.normalized, otp, {
+        req,
+        userId: ownerId,
+        purpose: 'transfer',
+    });
 
     if (!sendResult?.success) {
         claim.status = 'FAILED';
         claim.active = false;
         await claim.save();
+        if (sendResult?.blocked) {
+            throw new ClaimError(
+                'OTP_RATE_LIMITED',
+                sendResult.message,
+                429,
+                {
+                    blockedUntil: sendResult.blockedUntil,
+                    retryAfter: sendResult.retryAfter,
+                    scope: sendResult.scope,
+                }
+            );
+        }
         throw new ClaimError(
             'OTP_SEND_FAILED',
             'Failed to send the transfer OTP via WhatsApp. Please try again.',
@@ -193,8 +209,24 @@ export const resendTransfer = async ({ claimId, claimToken, ownerId, req = null 
     }
 
     const otp = generateNumericOtp();
-    const sendResult = await sendWhatsAppOtp(claim.whatsapp_number, otp);
+    const sendResult = await sendWhatsAppOtp(claim.whatsapp_number, otp, {
+        req,
+        userId: ownerId,
+        purpose: 'transfer_resend',
+    });
     if (!sendResult?.success) {
+        if (sendResult?.blocked) {
+            throw new ClaimError(
+                'OTP_RATE_LIMITED',
+                sendResult.message,
+                429,
+                {
+                    blockedUntil: sendResult.blockedUntil,
+                    retryAfter: sendResult.retryAfter,
+                    scope: sendResult.scope,
+                }
+            );
+        }
         throw new ClaimError('OTP_SEND_FAILED', 'Failed to send OTP via WhatsApp.', 502);
     }
 

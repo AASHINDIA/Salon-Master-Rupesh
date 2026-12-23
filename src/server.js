@@ -16,9 +16,16 @@ const startServer = async () => {
     
     logger.info('Server starting...');
     
-    app.listen(PORT, () => {
+    const server = app.listen(PORT, () => {
       logger.info(`Server running on port ${PORT}`);
     });
+
+    // Cut off slowloris / stalled connections early. Real requests finish in
+    // well under a second, so these limits only affect abusive connections.
+    server.requestTimeout = 30 * 1000;
+    server.headersTimeout = 15 * 1000;
+    server.keepAliveTimeout = 30 * 1000;
+    server.timeout = 60 * 1000;
   } catch (error) {
     logger.error({ err: error }, 'Failed to start server');
     process.exit(1);

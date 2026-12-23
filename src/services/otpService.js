@@ -8,6 +8,10 @@ import crypto from 'crypto';
  *  - Stored as an HMAC-SHA256 digest, never in plaintext.
  *  - Compared with timingSafeEqual.
  *  - 10 minute TTL, 5 attempts, 3 resends, 60 second cooldown.
+ *  - OTP abuse protection: at most 4 sends / 5 minutes per phone, and a
+ *    backstop of 25 distinct phones / 5 minutes per IP. Crossing either limit
+ *    blocks OTP sending for that key with escalating durations
+ *    (15 minutes -> 1 hour -> 24 hours), auto-lifting when it expires.
  */
 export const OTP_POLICY = Object.freeze({
     length: 6,
@@ -17,6 +21,15 @@ export const OTP_POLICY = Object.freeze({
     resendCooldownMs: 30 * 1000,  // Reduced from 60s to 30s cooldown
     sendPerPhonePerHour: 10,      // Increased from 5 to allow more public claims
     sendPerIpPerHour: 50,         // Increased from 20 for higher traffic
+    otpWindowMs: 5 * 60 * 1000,   // 5 minute counting window
+    maxOtpPerPhonePerWindow: 4,   // Hard limit per phone/account
+    maxOtpPerIpPerWindow: 25,     // Backstop: distinct phones per IP (shared NAT safe)
+    otpBlockDurationsMs: Object.freeze([
+        15 * 60 * 1000,           // 1st offence: 15 minutes
+        60 * 60 * 1000,           // 2nd offence: 1 hour
+        24 * 60 * 60 * 1000,      // 3rd+ offence: 24 hours
+    ]),
+    otpBlockResetMs: 24 * 60 * 60 * 1000, // Offence history resets after 24h clean
 });
 
 const OTP_SECRET =

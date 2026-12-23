@@ -14,6 +14,7 @@ import Candidate from '../../Modal/Candidate/Candidate.js';
 import { ensureOwnerMember } from '../../services/ownershipService.js';
 import { verifyGoogleOwnership, verifyGoogleWebOwnership } from '../../Config/OAuth.js';
 import { sendWhatsAppOtp } from '../../Utils/whatsapp.js';
+import { sendOtpBlockedResponse } from '../../services/otpRateLimit.js';
 import { getPremiumStatus } from '../../Utils/premium.js';
 import { normalizePhone } from '../../services/jobPostingImport.service.js';
 import { provisionUserWallet } from '../../services/walletProvisioning.js';
@@ -248,7 +249,14 @@ export const register = async (req, res) => {
         const otp = generateOTP(4, "numeric");
         // Send OTP via WhatsApp
         console.log("Sending WhatsApp OTP...");
-        const otpResponse = await sendWhatsAppOtp(normalizedPhone, otp);
+        const otpResponse = await sendWhatsAppOtp(normalizedPhone, otp, {
+            req,
+            purpose: "register",
+        });
+
+        if (otpResponse.blocked) {
+            return sendOtpBlockedResponse(res, otpResponse);
+        }
 
         console.log("OTP Response:", otpResponse.data);
 
@@ -534,7 +542,15 @@ export const sendLoginOtp = async (req, res) => {
         }
 
         const otp = generateOTP(4, "numeric");
-        const otpResponse = await sendWhatsAppOtp(user.whatsapp_number || normalizedPhone, otp);
+        const otpResponse = await sendWhatsAppOtp(user.whatsapp_number || normalizedPhone, otp, {
+            req,
+            userId: user._id,
+            purpose: "login_otp",
+        });
+
+        if (otpResponse?.blocked) {
+            return sendOtpBlockedResponse(res, otpResponse);
+        }
 
         if (!otpResponse?.success) {
             console.error("WhatsApp OTP failed for listing owner:", otpResponse?.error);
@@ -681,7 +697,15 @@ export const requestPasswordReset = async (req, res) => {
 
         // Send OTP via WhatsApp
         const otp = generateOTP(4, "numeric");
-        const otpResponse = await sendWhatsAppOtp(user.whatsapp_number, otp);
+        const otpResponse = await sendWhatsAppOtp(user.whatsapp_number, otp, {
+            req,
+            userId: user._id,
+            purpose: "password_reset",
+        });
+
+        if (otpResponse.blocked) {
+            return sendOtpBlockedResponse(res, otpResponse);
+        }
 
         if (!otpResponse.success) {
             console.error("WhatsApp OTP failed:", otpResponse.error);
@@ -847,10 +871,16 @@ export const resendOtp = async (req, res) => {
         const name = user.name;
         const otp = generateOTP(4, "numeric");
 
-        console.log(`Generated OTP for ${whatsapp_number}:`, otp);
-
         // ✅ Send OTP via WhatsApp
-        const otpResponse = await sendWhatsAppOtp(user.whatsapp_number, otp);
+        const otpResponse = await sendWhatsAppOtp(user.whatsapp_number, otp, {
+            req,
+            userId: user._id,
+            purpose: "resend_otp",
+        });
+
+        if (otpResponse?.blocked) {
+            return sendOtpBlockedResponse(res, otpResponse);
+        }
 
         if (!otpResponse?.success) {
             return res.status(500).json({
@@ -1004,7 +1034,15 @@ export const login = async (req, res) => {
         if (!user.otp_verified) {
             try {
                 const otp = generateOTP(4, "numeric");
-                const otpResponse = await sendWhatsAppOtp(user.whatsapp_number, otp);
+                const otpResponse = await sendWhatsAppOtp(user.whatsapp_number, otp, {
+                    req,
+                    userId: user._id,
+                    purpose: "login_unverified",
+                });
+
+                if (otpResponse?.blocked) {
+                    return sendOtpBlockedResponse(res, otpResponse);
+                }
 
                 if (!otpResponse?.success) {
                     return res.status(500).json({
@@ -1115,7 +1153,15 @@ export const adminSendOtp = async (req, res) => {
         // Generate OTP
         const otp = generateOTP(4, "numeric");
 
-        const otpResponse = await sendWhatsAppOtp(user.whatsapp_number, otp);
+        const otpResponse = await sendWhatsAppOtp(user.whatsapp_number, otp, {
+            req,
+            userId: user._id,
+            purpose: "admin_login",
+        });
+
+        if (otpResponse.blocked) {
+            return sendOtpBlockedResponse(res, otpResponse);
+        }
 
         if (!otpResponse.success || !otpResponse.uid) {
             console.error("WhatsApp OTP failed:", otpResponse.error);

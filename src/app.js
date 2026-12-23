@@ -91,6 +91,7 @@ const app = express();
 
 // Trust the first proxy (nginx / PM2) so req.ip and secure cookies work
 app.set('trust proxy', 1);
+app.disable('x-powered-by');
 
 // ---------------------------
 // 🛡️ Security Middlewares
@@ -99,8 +100,22 @@ app.use(helmet()); // Security headers first
 app.use(compression()); // Compress responses early
 app.use(xss()); // XSS protection
 
+// CORS: when CORS_ORIGINS is configured (comma-separated allowlist), only
+// those origins are reflected. Without it, keep the previous permissive
+// behaviour so existing clients are not broken.
+const corsAllowlist = (process.env.CORS_ORIGINS || '')
+  .split(',')
+  .map((origin) => origin.trim())
+  .filter(Boolean);
+
 app.use(cors({
-  origin: true,
+  origin: corsAllowlist.length
+    ? (origin, callback) => {
+        // Allow non-browser clients (no Origin header) and listed origins.
+        if (!origin || corsAllowlist.includes(origin)) return callback(null, true);
+        return callback(null, false);
+      }
+    : true,
   credentials: true,
   methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
 }));
@@ -115,12 +130,14 @@ app.post('/api/v1/training/purchase/webhook/razorpay', express.raw({ type: 'appl
 // Capture the raw body so Razorpay webhook signatures can be verified.
 // `express.json()` is still applied after the dedicated raw webhook routes.
 app.use(express.json({
-  limit: '10mb',
+  // Keep bodies small to stop memory-exhaustion floods. Large payloads are
+  // multipart uploads (multer) which are not parsed here.
+  limit: '1mb',
   verify: (req, res, buf) => {
     req.rawBody = buf;
   },
 }));
-app.use(express.urlencoded({ extended: true, limit: '10mb' }));
+app.use(express.urlencoded({ extended: true, limit: '1mb', parameterLimit: 1000 }));
 
 app.use(cookieParser()); // Parse cookies
 app.use(hpp()); // HTTP Parameter Pollution protection
@@ -132,13 +149,16 @@ if (process.env.NODE_ENV !== 'test') {
 app.use(metricsMiddleware);
 
 // ---------------------------
-// 🚫 Rate Limiting
+// 🚫 Rate Limiting (tiered)
 // ---------------------------
 // `clientIpKey` normalizes IPv6 addresses to their /64 subnet so a single
 // IPv6 client cannot bypass limits by rotating addresses.
-const limiter = rateLimit({
-  windowMs: 15 * 60 * 1000, // 15 minutes
-  max: 1000, // limit each IP to 1000 requests per window
+// Reads are generous so normal browsing is never affected; writes are capped
+// lower. The OTP-specific limits (4 sends / 5 min per phone, auto-expiring
+// blocks) live in services/otpRateLimit.js and the route middlewares.
+const readLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 600,
   standardHeaders: true,
   legacyHeaders: false,
   keyGenerator: clientIpKey,
@@ -147,7 +167,24 @@ const limiter = rateLimit({
     error: { code: 429, message: 'Too many requests from this IP, please try again later' },
   },
 });
-app.use('/api', limiter);
+
+const writeLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 300,
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: clientIpKey,
+  message: {
+    success: false,
+    error: { code: 429, message: 'Too many write requests from this IP, please try again later' },
+  },
+});
+
+app.use('/api', (req, res, next) =>
+  ['GET', 'HEAD', 'OPTIONS'].includes(req.method)
+    ? readLimiter(req, res, next)
+    : writeLimiter(req, res, next)
+);
 
 // ---------------------------
 // 🏠 Base & Health

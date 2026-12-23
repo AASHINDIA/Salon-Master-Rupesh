@@ -34,6 +34,7 @@ import {
     withdrawOwnershipDispute,
 } from '../../Controller/Salon/disputeController.js';
 import { protect, optionalAuth } from '../../Middlewares/authMiddleware/auth.js';
+import { otpSendLimiter, slowDown } from '../../Middlewares/rateLimit.js';
 
 const router = express.Router();
 
@@ -45,14 +46,9 @@ const upload = multer({
     }
 });
 
-const claimSendLimiter = rateLimit({
-    windowMs: 15 * 60 * 1000,
-    max: 30,
-    standardHeaders: true,
-    legacyHeaders: false,
-    keyGenerator: clientIpKey,
-    message: { success: false, message: 'Too many OTP requests. Please try again later.' },
-});
+// OTP send routes: soft slow-down + generous IP backstop. Per-phone limits
+// (4 / 5 min) and auto-expiring blocks are enforced in otpRateLimit.js.
+const claimSendLimiter = [slowDown({ threshold: 8, maxDelayMs: 1500 }), otpSendLimiter];
 
 const claimVerifyLimiter = rateLimit({
     windowMs: 15 * 60 * 1000,
@@ -73,8 +69,8 @@ const claimStatusLimiter = rateLimit({
 
 router.get('/getallsalon', optionalAuth, getAllSalon);
 
-router.post('/claim/send-otp', claimSendLimiter, optionalAuth, sendClaimOtp);
-router.post('/claim/resend-otp', claimSendLimiter, optionalAuth, resendClaimOtp);
+router.post('/claim/send-otp', ...claimSendLimiter, optionalAuth, sendClaimOtp);
+router.post('/claim/resend-otp', ...claimSendLimiter, optionalAuth, resendClaimOtp);
 router.post('/claim/verify-otp', claimVerifyLimiter, optionalAuth, verifyClaimOtp);
 router.post(
     '/claim/documents',
@@ -86,7 +82,7 @@ router.post(
 router.post('/claim/cancel', claimVerifyLimiter, optionalAuth, cancelClaimRequest);
 router.get('/claim/status', claimStatusLimiter, optionalAuth, getClaimStatus);
 
-router.post('/claim/express', claimSendLimiter, optionalAuth, async (req, res) => {
+router.post('/claim/express', ...claimSendLimiter, optionalAuth, async (req, res) => {
     try {
         const { salonId, contactNo } = req.body;
 
@@ -180,8 +176,8 @@ router.post('/team', addTeamMember);
 router.patch('/team/:userId', updateTeamMemberRole);
 router.delete('/team/:userId', removeTeamMember);
 
-router.post('/transfer', initiateTransfer);
-router.post('/transfer/resend', resendTransferOtp);
+router.post('/transfer', ...claimSendLimiter, initiateTransfer);
+router.post('/transfer/resend', ...claimSendLimiter, resendTransferOtp);
 router.post('/transfer/cancel', cancelOwnershipTransfer);
 router.get('/transfer', getTransfers);
 
