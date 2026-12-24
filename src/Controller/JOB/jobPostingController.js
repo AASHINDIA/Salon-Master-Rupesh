@@ -14,7 +14,11 @@ import crypto from 'crypto';
 import { importJobPostings } from '../../services/jobPostingImport.service.js';
 import { unlock, resolvePrice, grantEntitlement, isExplicitFreePrice } from '../../services/paywallService.js';
 import { maskName, maskPhone } from '../../Utils/maskContact.js';
-import { applySalaryDisclosure, formatSalaryRange } from '../../Utils/publicDisplay.js';
+import {
+    applySalaryDisclosure,
+    formatSalaryRange,
+    normalizeSalaryRangeForWrite,
+} from '../../Utils/publicDisplay.js';
 import { shapeSalonForViewer, isSalonOwner } from '../../Utils/salonPublic.js';
 import {
     EMPLOYEE_PROFILE_CONTACT,
@@ -75,7 +79,11 @@ const JOB_WRITABLE_FIELDS = [
 const pickJobFields = (body = {}) => {
     const picked = {};
     for (const field of JOB_WRITABLE_FIELDS) {
-        if (body[field] !== undefined) picked[field] = body[field];
+        if (body[field] !== undefined) {
+            picked[field] = field === 'salary_range'
+                ? normalizeSalaryRangeForWrite(body[field])
+                : body[field];
+        }
     }
     return picked;
 };

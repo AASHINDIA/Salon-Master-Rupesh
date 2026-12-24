@@ -81,6 +81,10 @@ export const formatSalaryRange = (salaryRange) => {
   };
 };
 
+// Converts a salary range coming back from a client (which may contain display
+// placeholders like "Not Disclosed") into the numeric shape stored in MongoDB.
+export const normalizeSalaryRangeForWrite = (salaryRange) => parseSalaryRange(salaryRange);
+
 export const applySalaryDisclosure = (job) => {
   if (!job || typeof job !== 'object') return job;
   const base = typeof job.toObject === 'function' ? job.toObject() : job;
@@ -99,5 +103,6 @@ export default {
   formatProductForPublic,
   isSalaryDisclosed,
   formatSalaryRange,
+  normalizeSalaryRangeForWrite,
   applySalaryDisclosure,
 };
