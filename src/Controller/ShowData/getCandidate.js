@@ -3,8 +3,10 @@ import Candidate from "../../Modal/Candidate/Candidate.js";
 import JobPosting from "../../Modal/JOB/JobPosting.js";
 import Skill from "../../Modal/skill/skill.js";
 import Salon from "../../Modal/Salon/Salon.js";
-import { maskName, maskPhone, maskEmail, maskSocialLinks } from "../../Utils/maskContact.js";
+import { maskName, maskPhone } from "../../Utils/maskContact.js";
 import { resolvePrice } from "../../services/paywallService.js";
+import { formatSalaryRange } from "../../Utils/publicDisplay.js";
+import { shapeSalonForViewer, salonSocialLinks, isSalonOwner } from "../../Utils/salonPublic.js";
 import {
   SALON_PROFILE_CONTACT,
   EMPLOYEE_PROFILE_CONTACT,
@@ -16,18 +18,12 @@ import {
   unlockEndpointForEmployee,
 } from "../../services/profileAccess.service.js";
 
-// Build a social-links array from the salon document.
-const salonSocialLinks = (salon = {}) =>
-  [
-    salon.instagram_link && { platform: "instagram", url: salon.instagram_link },
-    salon.facebook_link && { platform: "facebook", url: salon.facebook_link },
-    salon.youtube_link && { platform: "youtube", url: salon.youtube_link },
-  ].filter(Boolean);
-
 // Resolve the salon contact view for a job list/detail request.
-const buildSalonContactView = async ({ viewerId, salonId, pricePaise }) => {
-  const access =
-    viewerId && salonId
+const buildSalonContactView = async ({ viewerId, salonId, pricePaise, salonDoc = null }) => {
+  const isOwner = isSalonOwner(salonDoc, viewerId);
+  const access = isOwner
+    ? { isUnlocked: true, entitlement: null }
+    : viewerId && salonId
       ? await getSalonAccess({ viewerId, salonId })
       : { isUnlocked: false, entitlement: null };
 
@@ -39,7 +35,7 @@ const buildSalonContactView = async ({ viewerId, salonId, pricePaise }) => {
     pricePaise: access.isUnlocked ? 0 : pricePaise,
   });
 
-  return { isUnlocked: access.isUnlocked, lock, access };
+  return { isUnlocked: access.isUnlocked, isOwner, lock, access };
 };
 
 export const getAvailableCandidates = async (req, res) => {
@@ -167,6 +163,7 @@ const normalizeJob = (job, isPremium, salonContactView = null) => {
     if (!job) return null;
 
     const isUnlocked = Boolean(salonContactView?.isUnlocked);
+    const isOwner = Boolean(salonContactView?.isOwner);
     const salonId = job.salon_id && typeof job.salon_id === "object" ? job.salon_id._id : job.salon_id;
 
     // salon_id may be: a populated object, a raw ObjectId, or missing entirely
@@ -184,9 +181,9 @@ const normalizeJob = (job, isPremium, salonContactView = null) => {
           phone: isUnlocked
             ? safeString(rawContactPerson.phone)
             : maskPhone(safeString(rawContactPerson.phone) || ""),
-          email: isUnlocked
-            ? safeString(rawContactPerson.email)
-            : maskEmail(safeString(rawContactPerson.email) || ""),
+          ...(isOwner
+            ? { email: safeString(rawContactPerson.email) }
+            : {}),
         }
       : null;
 
@@ -241,6 +238,20 @@ const normalizeJob = (job, isPremium, salonContactView = null) => {
         .filter((s) => s !== null && s !== undefined && s !== "");
     }
 
+    const rawSalonPhone = isPremium
+      ? safeString(salonDoc?.contact_number)
+      : safeString(contactPerson?.phone) || safeString(salonDoc?.contact_no);
+    const rawSalonWhatsapp = safeString(salonDoc?.whatsapp_number);
+
+    // Public job listings only expose phone numbers; email and social links are
+    // only returned when the salon is viewing its own profile.
+    const shapedSalonDoc = salonDoc
+      ? shapeSalonForViewer(salonDoc, {
+          showPrivate: isOwner,
+          maskContact: !isUnlocked,
+          maskSalonName: false,
+        })
+      : null;
     const salon = {
       _id: safeString(salonId),
       name: isPremium
@@ -250,25 +261,19 @@ const normalizeJob = (job, isPremium, salonContactView = null) => {
       year_of_start: isPremium
         ? safeString(salonDoc?.year_of_start)
         : null,
-      contact_number: isUnlocked
-        ? (isPremium
-            ? safeString(salonDoc?.contact_number)
-            : safeString(contactPerson?.phone) || safeString(salonDoc?.contact_no))
-        : maskPhone(
-            (isPremium
-              ? safeString(salonDoc?.contact_number)
-              : safeString(contactPerson?.phone) || safeString(salonDoc?.contact_no)) || ""
-          ),
-      whatsapp_number: isUnlocked
-        ? safeString(salonDoc?.whatsapp_number)
-        : maskPhone(safeString(salonDoc?.whatsapp_number) || ""),
+      contact_number: shapedSalonDoc?.contact_number ?? (isUnlocked
+        ? rawSalonPhone
+        : maskPhone(rawSalonPhone || "")),
+      whatsapp_number: shapedSalonDoc?.whatsapp_number ?? (isUnlocked
+        ? rawSalonWhatsapp
+        : maskPhone(rawSalonWhatsapp || "")),
       contact_person_name: safeString(contactPerson?.name),
-      email: isUnlocked
-        ? safeString(salonDoc?.email)
-        : maskEmail(safeString(salonDoc?.email) || ""),
-      social_links: isUnlocked
-        ? salonSocialLinks(salonDoc || {})
-        : maskSocialLinks(salonSocialLinks(salonDoc || {})),
+      ...(isOwner
+        ? {
+            email: safeString(salonDoc?.email),
+            social_links: salonSocialLinks(salonDoc || {}),
+          }
+        : {}),
     };
 
     return {
@@ -279,7 +284,7 @@ const normalizeJob = (job, isPremium, salonContactView = null) => {
       gender_preference: safeString(job.gender_preference) || "Any",
       required_experience: safeString(job.required_experience),
       salary_type: safeString(job.salary_type),
-      salary_range: salaryRange,
+      salary_range: formatSalaryRange(salaryRange),
       job_type: safeString(job.job_type),
       work_timings: workTimings,
       working_days: Array.isArray(job.working_days) ? job.working_days : [],
@@ -346,7 +351,7 @@ export const getJobPostings = async (req, res) => {
     const jobsFromDb = await JobPosting.find(filter)
       .populate(
         "salon_id",
-        "salon_name year_of_start contact_number whatsapp_number email instagram_link facebook_link youtube_link"
+        "salon_name year_of_start contact_number whatsapp_number email instagram_link facebook_link youtube_link owner_id user_id"
       )
       .populate("required_skills", "skill_name")
       .lean();
@@ -366,6 +371,7 @@ export const getJobPostings = async (req, res) => {
             viewerId,
             salonId,
             pricePaise,
+            salonDoc,
           });
 
           return normalizeJob(job, true, salonContactView);
@@ -410,7 +416,7 @@ export const getjobdeatils = async (req, res) => {
     const job = await JobPosting.findById(jobId)
       .populate(
         "salon_id",
-        "salon_name year_of_start contact_number whatsapp_number email instagram_link facebook_link youtube_link"
+        "salon_name year_of_start contact_number whatsapp_number email instagram_link facebook_link youtube_link owner_id user_id"
       )
       .populate("required_skills", "skill_name")
       .lean();
@@ -430,6 +436,7 @@ export const getjobdeatils = async (req, res) => {
       viewerId: req.user?._id || null,
       salonId,
       pricePaise: await resolvePrice({ resourceType: SALON_PROFILE_CONTACT }),
+      salonDoc,
     });
 
     const normalizedJob = normalizeJob(job, true, salonContactView);

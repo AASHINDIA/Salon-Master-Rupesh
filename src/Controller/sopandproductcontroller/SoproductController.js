@@ -1,6 +1,7 @@
 import Company from '../../Modal/Compony/ComponyModal.js';
 import Product from '../../Modal/Compony/Products.js';
 import User from '../../Modal/Users/User.js';
+import { formatProductForPublic } from '../../Utils/publicDisplay.js';
 // import TrendingVideo from '../../Modal/SuperAdmin/TraningVideos.js';
 // __________________________________________________Candidates____________________________________
 
@@ -42,7 +43,7 @@ export const getProductsGroupedByUser = async (req, res) => {
         };
       }
 
-      grouped[userId].products.push({
+      grouped[userId].products.push(formatProductForPublic({
         _id: p._id,
         name: p.name,
         slug: p.slug,
@@ -60,7 +61,7 @@ export const getProductsGroupedByUser = async (req, res) => {
         rating: p.rating,
         createdAt: p.createdAt,
         updatedAt: p.updatedAt
-      });
+      }));
     });
 
     res.status(200).json({
@@ -97,7 +98,7 @@ export const getProductsById = async (req, res) => {
 
     res.status(200).json({
       success: true,
-      data: product
+      data: formatProductForPublic(product)
     });
   }
   catch (error) {

@@ -2,23 +2,15 @@ import Salon from '../../Modal/Salon/Salon.js';
 import { uploadToCloudinary } from '../../Utils/imageUpload.js';
 import { ensureOwnerMember } from '../../services/ownershipService.js';
 import mongoose from 'mongoose';
-import { maskName, maskPhone } from '../../Utils/maskContact.js';
 import { resolvePrice } from '../../services/paywallService.js';
 import {
     SALON_PROFILE_CONTACT,
     getSalonAccess,
     buildContactLock,
-    shapeContact,
     unlockEndpointForSalon,
     unlockSalonProfile,
 } from '../../services/profileAccess.service.js';
-
-const salonSocialLinks = (salon = {}) =>
-    [
-        salon.instagram_link && { platform: 'instagram', url: salon.instagram_link },
-        salon.facebook_link && { platform: 'facebook', url: salon.facebook_link },
-        salon.youtube_link && { platform: 'youtube', url: salon.youtube_link },
-    ].filter(Boolean);
+import { shapeSalonForViewer, isSalonOwner } from '../../Utils/salonPublic.js';
 
 // Generate unique name for salon (e.g., "sl123")
 const generateUniqueSalonName = () => {
@@ -240,7 +232,7 @@ export const getAllSalon = async (req, res) => {
         sortOptions[sortBy] = sortOrder === "asc" ? 1 : -1;
 
         let salons = await Salon.find(query)
-            .select("salon_name brand_name year_of_start address whatsapp_number contact_number female_employees_count male_employees_count managers_count instagram_link facebook_link youtube_link is_claimed claimed_at source createdAt user_id")
+            .select("salon_name brand_name year_of_start address whatsapp_number contact_number email female_employees_count male_employees_count managers_count instagram_link facebook_link youtube_link is_claimed claimed_at source createdAt user_id owner_id")
             .sort(sortOptions)
             .skip((page - 1) * limit)
             .limit(limit);
@@ -250,7 +242,7 @@ export const getAllSalon = async (req, res) => {
 
         salons = await Promise.all(
             salons.map(async (salon) => {
-                const isOwner = Boolean(viewerId && salon.user_id && String(salon.user_id) === String(viewerId));
+                const isOwner = isSalonOwner(salon, viewerId);
                 const access = isOwner
                     ? { isUnlocked: true, entitlement: null }
                     : viewerId
@@ -265,25 +257,11 @@ export const getAllSalon = async (req, res) => {
                     pricePaise: access.isUnlocked ? 0 : pricePaise,
                 });
 
-                const contact = shapeContact({
-                    isUnlocked: access.isUnlocked,
-                    phone: salon.contact_number || salon.whatsapp_number,
-                    email: salon.email,
-                    socialLinks: salonSocialLinks(salon),
-                });
+                const shaped = shapeSalonForViewer(salon, { showPrivate: isOwner });
 
                 return {
-                    ...salon._doc,
-                    instagram_link: access.isUnlocked ? (salon.instagram_link || '') : '',
-                    facebook_link: access.isUnlocked ? (salon.facebook_link || '') : '',
-                    youtube_link: access.isUnlocked ? (salon.youtube_link || '') : '',
-                    salon_name: access.isUnlocked ? (salon.salon_name || 'No Name') : maskName(salon.salon_name || 'No Name'),
-                    whatsapp_number: access.isUnlocked
-                        ? (salon.whatsapp_number || '')
-                        : maskPhone(salon.whatsapp_number || ''),
-                    contact_number: contact.phone,
-                    email: contact.email,
-                    social_links: contact.social_links,
+                    ...shaped,
+                    salon_name: shaped.salon_name || 'No Name',
                     is_unlocked: access.isUnlocked,
                     ...lock,
                 };
@@ -322,7 +300,7 @@ export const getSalonById = async (salonId, viewerId = null) => {
         return null;
     }
 
-    const isOwner = Boolean(viewerId && salon.user_id && String(salon.user_id) === String(viewerId));
+    const isOwner = isSalonOwner(salon, viewerId);
     const access = isOwner
         ? { isUnlocked: true, entitlement: null }
         : viewerId
@@ -336,25 +314,12 @@ export const getSalonById = async (salonId, viewerId = null) => {
         unlockEndpoint: unlockEndpointForSalon(salon._id),
     });
 
-    const contact = shapeContact({
-        isUnlocked: access.isUnlocked,
-        phone: salon.contact_number || salon.whatsapp_number,
-        email: salon.email,
-        socialLinks: salonSocialLinks(salon),
-    });
-
     return {
-        ...salon,
-        instagram_link: access.isUnlocked ? (salon.instagram_link || '') : '',
-        facebook_link: access.isUnlocked ? (salon.facebook_link || '') : '',
-        youtube_link: access.isUnlocked ? (salon.youtube_link || '') : '',
-        salon_name: access.isUnlocked ? (salon.salon_name || '') : maskName(salon.salon_name || ''),
-        contact_number: contact.phone,
-        whatsapp_number: access.isUnlocked
-            ? (salon.whatsapp_number || '')
-            : maskPhone(salon.whatsapp_number || ''),
-        email: contact.email,
-        social_links: contact.social_links,
+        ...shapeSalonForViewer(salon, {
+            showPrivate: isOwner,
+            maskContact: !access.isUnlocked,
+            maskSalonName: !access.isUnlocked,
+        }),
         is_unlocked: access.isUnlocked,
         ...lock,
     };

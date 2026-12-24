@@ -37,36 +37,51 @@ export const sendOtpEmail = async (user, options = {}) => {
 
 
 export const sendCartAddedEmails = async (user, product, company, companyEmail, superAdminEmail) => {
+    if (!user || !product) {
+        return { success: false, message: 'Missing user or product details for cart notification' };
+    }
+
+    const from = `"${process.env.FROM_NAME}" <${process.env.EMAIL_USER}>`;
+    const results = [];
+
     try {
-        /** 1️⃣ Email to Company */
-        const { subject: companySubject, text: companyText, html: companyHtml } =
-            companyCartEmailTemplate(user, product);
+        /** 1️⃣ Email to Company (only if an email exists) */
+        if (companyEmail && String(companyEmail).trim()) {
+            const { subject: companySubject, text: companyText, html: companyHtml } =
+                companyCartEmailTemplate(user, product);
 
-        const companyMailOptions = {
-            from: `"${process.env.FROM_NAME}" <${process.env.EMAIL_USER}>`,
-            to: companyEmail,
-            subject: companySubject,
-            text: companyText,
-            html: companyHtml,
+            await emailTransporter.sendMail({
+                from,
+                to: String(companyEmail).trim(),
+                subject: companySubject,
+                text: companyText,
+                html: companyHtml,
+            });
+            results.push('company');
+        }
+
+        /** 2️⃣ Email to Super Admin (only if configured) */
+        if (superAdminEmail && String(superAdminEmail).trim() && company) {
+            const { subject: adminSubject, text: adminText, html: adminHtml } =
+                superAdminCartEmailTemplate(user, product, company);
+
+            await emailTransporter.sendMail({
+                from,
+                to: String(superAdminEmail).trim(),
+                subject: adminSubject,
+                text: adminText,
+                html: adminHtml,
+            });
+            results.push('super_admin');
+        }
+
+        return {
+            success: true,
+            sentTo: results,
+            message: results.length
+                ? 'Cart notification emails sent successfully'
+                : 'No notification email configured; skipped',
         };
-
-        await emailTransporter.sendMail(companyMailOptions);
-
-        /** 2️⃣ Email to Super Admin */
-        const { subject: adminSubject, text: adminText, html: adminHtml } =
-            superAdminCartEmailTemplate(user, product, company);
-
-        const superAdminMailOptions = {
-            from: `"${process.env.FROM_NAME}" <${process.env.EMAIL_USER}>`,
-            to: superAdminEmail,
-            subject: adminSubject,
-            text: adminText,
-            html: adminHtml,
-        };
-
-        await emailTransporter.sendMail(superAdminMailOptions);
-
-        return { success: true, message: 'Cart notification emails sent successfully' };
     } catch (error) {
         console.error('Failed to send cart notification emails:', error);
         return { success: false, message: 'Failed to send cart notification emails', error };

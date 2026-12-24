@@ -6,6 +6,7 @@ import CommonSeller from '../../Modal/sales/commonseller.js'
 import traininginstitute from '../../Modal/traininginstitute/training_institute.js'
 import franchise from '../../Modal/franchise/franchise.js'
 import { maskName, maskPhone, maskEmail, maskSocialLinks } from '../../Utils/maskContact.js';
+import { shapeSalonForViewer } from '../../Utils/salonPublic.js';
 
 export const getAllUsers = async (req, res) => {
   try {
@@ -98,7 +99,7 @@ export const getUserProfileById = async (req, res) => {
     const isAdmin = Boolean(viewer && ["admin", "superadmin"].includes(viewer.domain_type));
 
     if (profile && !isOwner && !isAdmin) {
-      const doc = typeof profile.toObject === "function" ? profile.toObject() : { ...profile };
+      let doc = typeof profile.toObject === "function" ? profile.toObject() : { ...profile };
 
       if (user.domain_type === "worker") {
         doc.name = maskName(doc.name || "");
@@ -108,17 +109,12 @@ export const getUserProfileById = async (req, res) => {
           Array.isArray(doc.portfolio_links) ? doc.portfolio_links : []
         );
       } else if (user.domain_type === "salon") {
-        doc.salon_name = maskName(doc.salon_name || "");
-        doc.contact_number = maskPhone(doc.contact_number || "");
-        doc.whatsapp_number = maskPhone(doc.whatsapp_number || "");
-        doc.email = maskEmail(doc.email || "");
-        doc.social_links = maskSocialLinks(
-          [
-            doc.instagram_link && { platform: "instagram", url: doc.instagram_link },
-            doc.facebook_link && { platform: "facebook", url: doc.facebook_link },
-            doc.youtube_link && { platform: "youtube", url: doc.youtube_link },
-          ].filter(Boolean)
-        );
+        profile = shapeSalonForViewer(doc, {
+          showPrivate: false,
+          maskContact: true,
+          maskSalonName: true,
+        });
+        doc = profile;
       }
 
       profile = doc;

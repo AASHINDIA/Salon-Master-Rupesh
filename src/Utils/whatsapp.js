@@ -17,6 +17,47 @@ const WHATSAPP_TEMPLATE_NAME = process.env.WHATSAPP_TEMPLATE_NAME || "otp";
 
 const WHATSAPP_VERIFY = process.env.WHATSAPP_VERIFY_OTP_URL;
 
+const WHATSAPP_TIMEOUT_MS = (() => {
+    const parsed = parseInt(process.env.WHATSAPP_TIMEOUT_MS, 10);
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : 30000;
+})();
+
+const WHATSAPP_MAX_RETRIES = (() => {
+    const parsed = parseInt(process.env.WHATSAPP_MAX_RETRIES, 10);
+    return Number.isFinite(parsed) && parsed >= 0 ? parsed : 0;
+})();
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+const isRetryableWhatsAppError = (err) => {
+    if (!err) return false;
+    if (['ECONNABORTED', 'ETIMEDOUT', 'ECONNRESET', 'ENOTFOUND', 'EAI_AGAIN'].includes(err.code)) {
+        return true;
+    }
+    if (/timeout/i.test(err.message || '')) return true;
+    const status = err.response?.status;
+    return status >= 500 && status <= 599;
+};
+
+const postWhatsAppWithRetry = async (url, body, headers) => {
+    let lastError;
+    for (let attempt = 0; attempt <= WHATSAPP_MAX_RETRIES; attempt++) {
+        try {
+            return await axios.post(url, body, {
+                headers,
+                timeout: WHATSAPP_TIMEOUT_MS,
+            });
+        } catch (err) {
+            lastError = err;
+            if (attempt >= WHATSAPP_MAX_RETRIES || !isRetryableWhatsAppError(err)) {
+                throw err;
+            }
+            await sleep(1000 * (attempt + 1));
+        }
+    }
+    throw lastError;
+};
+
 // Extract the UID from the provider send-OTP response
 export function extractUid(responseData) {
     if (!responseData) return null;
@@ -91,13 +132,14 @@ export async function sendWhatsAppOtp(mobile, otp, options = {}) {
 
         const url = WHATSAPP_SEND;
 
-        const resp = await axios.post(url, body, {
-            headers: {
+        const resp = await postWhatsAppWithRetry(
+            url,
+            body,
+            {
                 "Content-Type": "application/json",
                 "X-API-Key": WHATSAPP_API_KEY
-            },
-            timeout: 30000,
-        });
+            }
+        );
 
         console.log("WhatsApp OTP Send Response:", resp.data);
 
@@ -145,7 +187,7 @@ export async function verifyWhatsAppOtp(uid, otp) {
 
         const resp = await axios.get(url, {
             headers: { Accept: "application/json" },
-            timeout: 30000,
+            timeout: WHATSAPP_TIMEOUT_MS,
         });
 
         const data = resp?.data || {};

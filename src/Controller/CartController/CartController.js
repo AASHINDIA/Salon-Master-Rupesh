@@ -70,20 +70,36 @@ export const AddintoCart = async (req, res) => {
 
 
 
-        // ✅ Fetch user and company details
-        const user = await User.findById(userId);
-        const company = await Company.findById(product.company_id); // assuming product has company_id
-        const companyEmailToSend = company.email || "default.gmail@gmail.com";
-
-        // ✅ Send emails
+        // ✅ Send notification emails (best-effort only; never block add-to-cart)
         try {
-            await sendCartAddedEmails(
-                user,
-                { name: product.name, quantity: finalQuantity },
-                { name: company.name, email: company.email, address: company.address },
-                companyEmailToSend,            // company email
-                process.env.SUPER_ADMIN_EMAIL      // super admin email
-            );
+            const buyer = await User.findById(userId);
+            const vendor = product.UserId
+                ? await User.findById(product.UserId).select('name email')
+                : null;
+            const company = product.UserId
+                ? await Company.findOne({ user_id: product.UserId })
+                : null;
+
+            // Company docs do not store an email column; the vendor account does.
+            const companyEmailToSend =
+                (company && typeof company.email === 'string' && company.email.trim()) ||
+                (vendor && typeof vendor.email === 'string' && vendor.email.trim()) ||
+                '';
+
+            // Only send when a recipient email exists; otherwise just add to cart.
+            if (buyer && companyEmailToSend) {
+                await sendCartAddedEmails(
+                    buyer,
+                    { name: product.name, quantity: finalQuantity },
+                    {
+                        name: company?.company_name || company?.brand || vendor?.name || '',
+                        email: companyEmailToSend,
+                        address: company?.address || '',
+                    },
+                    companyEmailToSend,
+                    process.env.SUPER_ADMIN_EMAIL
+                );
+            }
         } catch (emailError) {
             console.error("Error sending cart emails:", emailError);
         }

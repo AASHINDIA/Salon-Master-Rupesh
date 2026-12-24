@@ -5,6 +5,7 @@ import Salon from '../../Modal/Salon/Salon.js';
 import mongoose from 'mongoose';
 import { maskName as maskNameUtil } from '../../Utils/maskContact.js';
 import { resolvePrice } from '../../services/paywallService.js';
+import { formatSalaryRange } from '../../Utils/publicDisplay.js';
 import {
     EMPLOYEE_PROFILE_CONTACT,
     SALON_PROFILE_CONTACT,
@@ -160,7 +161,7 @@ export const getMyApplications = async (req, res) => {
                 select: 'job_title location salary_range',
                 populate: {
                     path: 'salon_id',
-                    select: 'salon_name whatsapp_number contact_number email brand_name image_path instagram_link facebook_link youtube_link'
+                    select: 'salon_name whatsapp_number contact_number brand_name image_path'
                 }
             })
             .sort({ application_date: -1 });
@@ -189,24 +190,16 @@ export const getMyApplications = async (req, res) => {
                 const contact = shapeContact({
                     isUnlocked: access.isUnlocked,
                     phone: salon?.contact_number || salon?.whatsapp_number,
-                    email: salon?.email,
-                    socialLinks: [
-                        salon?.instagram_link && { platform: 'instagram', url: salon.instagram_link },
-                        salon?.facebook_link && { platform: 'facebook', url: salon.facebook_link },
-                        salon?.youtube_link && { platform: 'youtube', url: salon.youtube_link },
-                    ].filter(Boolean),
                 });
 
                 return {
                     _id: app._id,
                     job_title: app.job_id?.job_title || "",
                     location: app.job_id?.location || "",
-                    salary_range: app.job_id?.salary_range || "",
+                    salary_range: formatSalaryRange(app.job_id?.salary_range),
                     salon_id: salonId,
                     salon_name: access.isUnlocked ? (salon?.salon_name || "") : maskName(salon?.salon_name),
                     salon_whatsapp: contact.phone,
-                    salon_email: contact.email,
-                    salon_social_links: contact.social_links,
                     brand_name: salon?.brand_name || "",
                     image_path: salon?.image_path || "",
                     status: app.status,
