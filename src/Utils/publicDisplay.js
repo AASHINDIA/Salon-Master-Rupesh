@@ -1,18 +1,19 @@
 /**
  * Helpers for public display rules:
- *  - Products priced below ₹1 are shown as "Price Not Disclosed".
- *  - Jobs with no salary (both min and max are 0) show "Not Disclosed".
+ *  - Products priced below Rs 10 are shown as "Price Not Disclosed".
+ *  - Jobs with a zero/missing salary bound show "Not Disclosed" for that bound.
  */
 
 export const PRICE_NOT_DISCLOSED = 'Price Not Disclosed';
 export const SALARY_NOT_DISCLOSED = 'Not Disclosed';
+export const PRICE_MIN_DISCLOSED = 10;
 
 const toNumber = (value) => {
   const num = Number(value);
   return Number.isFinite(num) ? num : 0;
 };
 
-export const isPriceDisclosed = (price) => toNumber(price) >= 1;
+export const isPriceDisclosed = (price) => toNumber(price) >= PRICE_MIN_DISCLOSED;
 
 export const formatPriceValue = (price) => (isPriceDisclosed(price) ? price : PRICE_NOT_DISCLOSED);
 
@@ -36,23 +37,49 @@ export const formatProductForPublic = (product) => {
   return formatted;
 };
 
-export const isSalaryDisclosed = (salaryRange) => {
-  if (salaryRange === null || salaryRange === undefined) return false;
-  if (typeof salaryRange === 'number') return Number.isFinite(salaryRange) && salaryRange > 0;
-  if (typeof salaryRange === 'string') {
-    const trimmed = salaryRange.trim();
-    if (!trimmed || trimmed.toLowerCase() === SALARY_NOT_DISCLOSED.toLowerCase()) return false;
-    const numbers = trimmed.match(/\d+(?:\.\d+)?/g);
-    return numbers ? numbers.some((n) => Number(n) > 0) : true;
+const parseSalaryBound = (value) => {
+  if (typeof value === 'string') {
+    const match = value.replace(/,/g, '').match(/\d+(?:\.\d+)?/);
+    return match ? Number(match[0]) : 0;
   }
-  if (typeof salaryRange !== 'object') return false;
-  const min = toNumber(salaryRange.min);
-  const max = toNumber(salaryRange.max);
+  return toNumber(value);
+};
+
+const parseSalaryRange = (salaryRange) => {
+  if (salaryRange === null || salaryRange === undefined) {
+    return { min: 0, max: 0 };
+  }
+  if (typeof salaryRange === 'number') {
+    return { min: salaryRange, max: 0 };
+  }
+  if (typeof salaryRange === 'string') {
+    const matches = salaryRange.match(/\d[\d,]*(?:\.\d+)?/g) || [];
+    const numbers = matches
+      .map((part) => Number(part.replace(/,/g, '')))
+      .filter((num) => Number.isFinite(num));
+    return { min: numbers[0] || 0, max: numbers[1] || 0 };
+  }
+  if (typeof salaryRange !== 'object') {
+    return { min: 0, max: 0 };
+  }
+  return {
+    min: parseSalaryBound(salaryRange.min),
+    max: parseSalaryBound(salaryRange.max),
+  };
+};
+
+export const isSalaryDisclosed = (salaryRange) => {
+  const { min, max } = parseSalaryRange(salaryRange);
   return min > 0 || max > 0;
 };
 
-export const formatSalaryRange = (salaryRange) =>
-  isSalaryDisclosed(salaryRange) ? salaryRange : SALARY_NOT_DISCLOSED;
+export const formatSalaryRange = (salaryRange) => {
+  const { min, max } = parseSalaryRange(salaryRange);
+  return {
+    min: min > 0 ? min : SALARY_NOT_DISCLOSED,
+    max: max > 0 ? max : SALARY_NOT_DISCLOSED,
+  };
+};
 
 export const applySalaryDisclosure = (job) => {
   if (!job || typeof job !== 'object') return job;
@@ -66,6 +93,7 @@ export const applySalaryDisclosure = (job) => {
 export default {
   PRICE_NOT_DISCLOSED,
   SALARY_NOT_DISCLOSED,
+  PRICE_MIN_DISCLOSED,
   isPriceDisclosed,
   formatPriceValue,
   formatProductForPublic,

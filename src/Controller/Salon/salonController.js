@@ -12,6 +12,21 @@ import {
 } from '../../services/profileAccess.service.js';
 import { shapeSalonForViewer, isSalonOwner } from '../../Utils/salonPublic.js';
 
+const SALON_NOT_DISCLOSED = 'Not Disclosed';
+
+// Public salon cards always show the name and phone numbers. Missing values
+// fall back to "Not Disclosed" instead of blank fields.
+const withDisplayFallbacks = (salon = {}) => {
+    const contactNumber = salon.contact_number || salon.whatsapp_number || SALON_NOT_DISCLOSED;
+    const whatsappNumber = salon.whatsapp_number || salon.contact_number || SALON_NOT_DISCLOSED;
+    return {
+        ...salon,
+        salon_name: salon.salon_name || SALON_NOT_DISCLOSED,
+        contact_number: contactNumber,
+        whatsapp_number: whatsappNumber,
+    };
+};
+
 // Generate unique name for salon (e.g., "sl123")
 const generateUniqueSalonName = () => {
     const letters = 'abcdefghijklmnopqrstuvwxyz';
@@ -257,11 +272,12 @@ export const getAllSalon = async (req, res) => {
                     pricePaise: access.isUnlocked ? 0 : pricePaise,
                 });
 
-                const shaped = shapeSalonForViewer(salon, { showPrivate: isOwner });
+                const shaped = withDisplayFallbacks(
+                    shapeSalonForViewer(salon, { showPrivate: isOwner })
+                );
 
                 return {
                     ...shaped,
-                    salon_name: shaped.salon_name || 'No Name',
                     is_unlocked: access.isUnlocked,
                     ...lock,
                 };
@@ -287,7 +303,8 @@ export const getAllSalon = async (req, res) => {
     }
 };
 
-// Get salon details by ID (contact details masked until unlocked/owned)
+// Get salon details by ID (name and contact numbers are public; email and
+// social links stay private to the owner)
 export const getSalonById = async (salonId, viewerId = null) => {
     // Guard against non-ObjectId values reaching Mongo (e.g. a static route
     // such as /team being captured by the /:salonId param route).
@@ -315,11 +332,13 @@ export const getSalonById = async (salonId, viewerId = null) => {
     });
 
     return {
-        ...shapeSalonForViewer(salon, {
-            showPrivate: isOwner,
-            maskContact: !access.isUnlocked,
-            maskSalonName: !access.isUnlocked,
-        }),
+        ...withDisplayFallbacks(
+            shapeSalonForViewer(salon, {
+                showPrivate: isOwner,
+                maskContact: false,
+                maskSalonName: false,
+            })
+        ),
         is_unlocked: access.isUnlocked,
         ...lock,
     };
