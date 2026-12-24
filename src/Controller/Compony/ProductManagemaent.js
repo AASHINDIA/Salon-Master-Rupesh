@@ -10,6 +10,7 @@ import fs from 'fs'; // For unlinkSync or existsSync
 import fsp from 'fs/promises'; // If you want async/await
 import { sendNotification } from '../../Utils/sendNotification.js';
 import User from '../../Modal/Users/User.js';
+import { formatProductForPublic } from '../../Utils/publicDisplay.js';
 // Helper function to build product query filters
 const buildProductFilters = (query) => {
   const filters = {};
@@ -302,7 +303,7 @@ export const getProducts = async (req, res) => {
 
     res.json({
       success: true,
-      data: products,
+      data: products.map((product) => formatProductForPublic(product)),
       pagination: {
         page,
         limit,
@@ -346,7 +347,7 @@ export const getProduct = async (req, res) => {
 
     res.json({
       success: true,
-      data: product
+      data: formatProductForPublic(product)
     });
   } catch (error) {
     res.status(500).json({

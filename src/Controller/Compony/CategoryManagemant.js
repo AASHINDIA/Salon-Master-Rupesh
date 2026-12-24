@@ -1,6 +1,7 @@
 import Product from '../../Modal/Compony/Products.js';
 import Category from '../../Modal/Compony/Category.js';
 import mongoose from 'mongoose';
+import { formatProductForPublic } from '../../Utils/publicDisplay.js';
 import { validationResult } from 'express-validator';
 
 /**
@@ -254,7 +255,7 @@ export const getCategoryProducts = async (req, res) => {
 
         res.json({
             success: true,
-            data: products,
+            data: products.map((product) => formatProductForPublic(product)),
             category: {
                 id: category._id,
                 name: category.name,
