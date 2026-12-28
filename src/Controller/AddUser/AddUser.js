@@ -3,11 +3,42 @@ import Company from "../../Modal/Compony/ComponyModal.js";
 import Salon from "../../Modal/Salon/Salon.js";
 import mongoose from "mongoose";
 import Candidate from "../../Modal/Candidate/Candidate.js";
+import Skill from "../../Modal/skill/skill.js";
 import { ensureOwnerMember } from "../../services/ownershipService.js";
 import { provisionUserWallet } from "../../services/walletProvisioning.js";
 export const addUser = async (req, res) => {
     try {
-        const { name, email, password, whatsapp_number, domain_type } = req.body;
+        const { name, email, password, whatsapp_number, domain_type, skills } = req.body;
+
+        // Validate worker skills before persisting anything.
+        let validSkillIds = [];
+        if (domain_type === 'worker') {
+            const rawSkills = skills == null ? [] : (Array.isArray(skills) ? skills : [skills]);
+            const skillIds = [...new Set(
+                rawSkills
+                    .filter((id) => id !== null && id !== undefined)
+                    .map((id) => String(id).trim())
+                    .filter(Boolean)
+            )];
+            const malformed = skillIds.filter((id) => !mongoose.Types.ObjectId.isValid(id));
+            if (malformed.length > 0) {
+                return res.status(422).json({
+                    message: "Invalid skill id(s)",
+                    invalid_skills: malformed,
+                });
+            }
+            if (skillIds.length > 0) {
+                const foundSkills = await Skill.find({ _id: { $in: skillIds } }).select('_id');
+                if (foundSkills.length !== skillIds.length) {
+                    const foundSet = new Set(foundSkills.map((s) => String(s._id)));
+                    return res.status(422).json({
+                        message: "Some skill IDs are invalid",
+                        invalid_skills: skillIds.filter((id) => !foundSet.has(id)),
+                    });
+                }
+                validSkillIds = foundSkills.map((s) => s._id);
+            }
+        }
 
         // Check if user already exists (by email OR WhatsApp number)
         const existingUser = await User.findOne({
@@ -54,7 +85,9 @@ export const addUser = async (req, res) => {
         } else if (domain_type === 'worker') {
             const newCandidate = new Candidate({
                 user_id: newUser._id,
-                contact_no:newUser.whatsapp_number,
+                name: newUser.name,
+                contact_no: newUser.whatsapp_number,
+                skills: validSkillIds,
             });
 
             await newCandidate.save();

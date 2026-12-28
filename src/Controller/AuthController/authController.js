@@ -11,6 +11,7 @@ import axios from 'axios';
 import Company from '../../Modal/Compony/ComponyModal.js';
 import Salon from '../../Modal/Salon/Salon.js';
 import Candidate from '../../Modal/Candidate/Candidate.js';
+import Skill from '../../Modal/skill/skill.js';
 import { ensureOwnerMember } from '../../services/ownershipService.js';
 import { verifyGoogleOwnership, verifyGoogleWebOwnership } from '../../Config/OAuth.js';
 import { sendWhatsAppOtp } from '../../Utils/whatsapp.js';
@@ -215,7 +216,7 @@ export const googleAuth = async (req, res) => {
 // Register User
 export const register = async (req, res) => {
     try {
-        const { name, password, domain_type, whatsapp_number, } = req.body;
+        const { name, password, domain_type, whatsapp_number, skills } = req.body;
 
         const { normalized: normalizedPhone, variants: phoneVariants } =
             normalizePhone(whatsapp_number);
@@ -246,6 +247,40 @@ export const register = async (req, res) => {
                 message: "Set a password to claim your existing business profile",
             });
         }
+
+        // Validate worker skills up front so a bad payload fails before an OTP
+        // is sent or a User/Candidate is persisted.
+        let validSkillIds = [];
+        if (domain_type === 'worker') {
+            const rawSkills = skills == null ? [] : (Array.isArray(skills) ? skills : [skills]);
+            const skillIds = [...new Set(
+                rawSkills
+                    .filter((id) => id !== null && id !== undefined)
+                    .map((id) => String(id).trim())
+                    .filter(Boolean)
+            )];
+            const malformed = skillIds.filter((id) => !mongoose.Types.ObjectId.isValid(id));
+            if (malformed.length > 0) {
+                return res.status(422).json({
+                    success: false,
+                    message: "Invalid skill id(s)",
+                    invalid_skills: malformed,
+                });
+            }
+            if (skillIds.length > 0) {
+                const foundSkills = await Skill.find({ _id: { $in: skillIds } }).select('_id');
+                if (foundSkills.length !== skillIds.length) {
+                    const foundSet = new Set(foundSkills.map((s) => String(s._id)));
+                    return res.status(422).json({
+                        success: false,
+                        message: "Some skill IDs are invalid",
+                        invalid_skills: skillIds.filter((id) => !foundSet.has(id)),
+                    });
+                }
+                validSkillIds = foundSkills.map((s) => s._id);
+            }
+        }
+
         const otp = generateOTP(4, "numeric");
         // Send OTP via WhatsApp
         console.log("Sending WhatsApp OTP...");
@@ -325,7 +360,9 @@ export const register = async (req, res) => {
             } else if (domain_type === 'worker') {
                 await new Candidate({
                     user_id: user._id,
+                    name: user.name,
                     contact_no: user.whatsapp_number,
+                    skills: validSkillIds,
                 }).save();
             }
         }
