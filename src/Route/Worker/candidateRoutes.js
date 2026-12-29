@@ -1,5 +1,5 @@
 import express from 'express';
-import { getCandidateProfile, saveCandidateProfile,getAllCandidates } from '../../Controller/Workers/candidateController.js';
+import { getCandidateProfile, getCandidateProfileStatus, saveCandidateProfile,getAllCandidates } from '../../Controller/Workers/candidateController.js';
 import { roleCheck, optionalAuth } from '../../Middlewares/authMiddleware/auth.js';
 import { protect } from '../../Middlewares/authMiddleware/auth.js';
 import multer from 'multer';
@@ -16,6 +16,9 @@ const upload = multer({ storage });
 router.get('/getallcandidates', optionalAuth, getAllCandidates);
 router.use(protect);
 // router.use(roleCheck('worker'))
+// Check whether the candidate profile is complete
+router.get('/profile-status', getCandidateProfileStatus);
+
 // Get candidate profile
 router.get('/', getCandidateProfile);
 

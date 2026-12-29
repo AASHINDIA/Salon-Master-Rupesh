@@ -13,6 +13,7 @@ import {
     shapeContact,
     unlockEndpointForEmployee,
 } from '../../services/profileAccess.service.js';
+import { evaluateCandidateProfile } from '../../services/candidateProfileCompletion.service.js';
 // Generate unique name like wo232
 const generateUniqueName = () => {
     const letters = 'abcdefghijklmnopqrstuvwxyz';
@@ -65,6 +66,52 @@ export const getCandidateProfile = async (req, res) => {
     }
 };
 
+// Check whether the logged-in candidate's profile is complete
+export const getCandidateProfileStatus = async (req, res) => {
+    try {
+        const userId = req.user._id;
+        const candidate = await Candidate.findOne({ user_id: userId });
+
+        if (!candidate) {
+            const emptyReport = evaluateCandidateProfile({});
+            return res.status(200).json({
+                success: true,
+                data: {
+                    ...emptyReport,
+                    isProfileCompleted: false,
+                    hasProfile: false,
+                },
+            });
+        }
+
+        const report = evaluateCandidateProfile(candidate);
+        const isProfileCompleted = report.isComplete;
+
+        // Keep the stored flag in sync if it drifted from the live evaluation.
+        if (candidate.isProfileCompleted !== isProfileCompleted) {
+            await Candidate.updateOne(
+                { _id: candidate._id },
+                { $set: { isProfileCompleted } }
+            );
+        }
+
+        res.status(200).json({
+            success: true,
+            data: {
+                ...report,
+                isProfileCompleted,
+                hasProfile: true,
+            },
+        });
+    } catch (error) {
+        res.status(500).json({
+            success: false,
+            message: 'Server error',
+            error: error.message
+        });
+    }
+};
+
 // Create or update candidate profile
 export const saveCandidateProfile = async (req, res) => {
     const session = await mongoose.startSession();
@@ -87,6 +134,7 @@ export const saveCandidateProfile = async (req, res) => {
             skills,
             services,
             looking_job_location,
+            looking_for_job,
             joining_date,
             portfolio_links,
             gender,
@@ -243,8 +291,21 @@ export const saveCandidateProfile = async (req, res) => {
                 : [];
         }
 
-        /** Looking Job Location */
-        if (looking_job_location !== undefined) candidate.looking_job_location = looking_job_location;
+        /** Looking Job Location (india | outside_india | both) */
+        const LOOKING_FOR_JOB_OPTIONS = ['india', 'outside_india', 'both', ''];
+        const lookingValue = looking_for_job !== undefined ? looking_for_job : looking_job_location;
+        if (lookingValue !== undefined) {
+            if (!LOOKING_FOR_JOB_OPTIONS.includes(lookingValue)) {
+                await session.abortTransaction();
+                session.endSession();
+                return res.status(400).json({
+                    success: false,
+                    message: 'looking_for_job must be one of: india, outside_india, both'
+                });
+            }
+            candidate.looking_for_job = lookingValue;
+            candidate.looking_job_location = lookingValue;
+        }
 
         /** Joining Date (Safe parse) */
         if (joining_date !== undefined) {
@@ -281,6 +342,8 @@ export const saveCandidateProfile = async (req, res) => {
         /** ---------------------------
          * Save & Commit
          ---------------------------- */
+        candidate.isProfileCompleted = evaluateCandidateProfile(candidate).isComplete;
+
         await candidate.save({ session });
         await session.commitTransaction();
         session.endSession();

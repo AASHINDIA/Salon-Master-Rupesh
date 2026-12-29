@@ -138,6 +138,11 @@ const candidateSchema = new mongoose.Schema({
         enum: ['india', 'outside_india', 'both', ''],
         default: ''
     },
+    looking_for_job: {
+        type: String,
+        enum: ['india', 'outside_india', 'both', ''],
+        default: ''
+    },
     preferred_locations: {
         type: [String],
         default: [],
