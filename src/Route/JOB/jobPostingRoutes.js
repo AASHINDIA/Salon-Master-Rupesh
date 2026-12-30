@@ -34,7 +34,7 @@ router.get('/', optionalAuth, getAllJobPostings);
 // Razorpay webhook (public, signature verified inside the controller)
 router.post('/payment/webhook', jobPostingPaymentWebhook);
 
-
+router.get('/:id', getJobPostingById);
 
 // Salon-specific routes (require salon authentication)
 router.use(protect);
@@ -92,6 +92,6 @@ router.use(protect);
 router.get('/recommended', getRecommendedJobs);
 
 // Get job posting by ID
-router.get('/:id', getJobPostingById);
+
 
 export default router;
