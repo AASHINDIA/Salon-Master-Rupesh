@@ -30,6 +30,15 @@ export const listCourses = async (req, res) => {
             Course.find(where).select('-createdBy -legacyId').sort(SORTS[sort]).skip(p.skip).limit(p.limit).lean(),
             Course.countDocuments(where),
         ]);
+        // Lesson count for each card; only lessons the public can see right now.
+        if (items.length) {
+            const counts = await Lesson.aggregate([
+                { $match: { course: { $in: items.map((c) => c._id) }, ...live() } },
+                { $group: { _id: '$course', n: { $sum: 1 } } },
+            ]);
+            const byCourse = new Map(counts.map((c) => [String(c._id), c.n]));
+            for (const course of items) course.lessonCount = byCourse.get(String(course._id)) || 0;
+        }
         res.json(pageResult(items, total, p));
     } catch (error) {
         sendError(res, error);

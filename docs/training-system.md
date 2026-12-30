@@ -26,7 +26,9 @@ Public:
 
 - `GET /api/v1/training/providers`
 - `GET /api/v1/training/providers/:idOrSlug`
-- `GET /api/v1/training/courses`
+- `GET /api/v1/training/courses` — each item includes `lessonCount`: the number of live
+  lessons on the course (draft, scheduled and deleted lessons are not counted). Supports
+  `?format=series`, `?category=`, `?provider=`, `?search=`, `?sort=popular`.
 - `GET /api/v1/training/courses/:id`
 - `GET /api/v1/training/lessons/:id/preview` (free sample clip; no login or purchase needed)
 - `GET /api/v1/training/lessons/:id/play` (the only endpoint that returns a player URL)
